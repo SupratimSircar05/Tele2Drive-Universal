@@ -10,6 +10,7 @@ from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
+import ntpath
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import platform
@@ -128,12 +129,18 @@ def extract_archive(archive, directory):
                 name = member.filename
                 path = PurePosixPath(name)
                 if (path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name
-                        or any(PureWindowsPath(part).is_reserved() or part.endswith((".", " ")) for part in path.parts)):
+                        or any(reserved_zip_part(part) for part in path.parts)):
                     raise ValueError(f"Unsafe ZIP member {name!r}.")
             bundle.extractall(directory)
     else:
         with tarfile.open(archive, "r:gz") as bundle:
             bundle.extractall(directory, filter="data")
+
+
+def reserved_zip_part(part):
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(part)
+    return PureWindowsPath(part).is_reserved() or part.endswith((".", " "))
 
 
 def extract_disk_image(archive, directory, scratch):
@@ -439,16 +446,54 @@ def program_in_use(directory, system):
             except OSError:
                 pass
         return False
-    if system == "Darwin":
-        command = ["/bin/ps", "-ax", "-o", "comm="]
-    else:
-        command = [str(_windows_system_binary("WindowsPowerShell", "v1.0", "powershell.exe")),
-                   "-NoProfile", "-NonInteractive", "-Command",
-                   "$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new();"
-                   "Get-CimInstance Win32_Process | ForEach-Object { $_.ExecutablePath }"]
-    probe = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    if system == "Windows":
+        return windows_program_in_use(directory)
+    probe = subprocess.run(["/bin/ps", "-ax", "-o", "comm="],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                            check=True, timeout=30)
     return any(Path(line.strip()).is_relative_to(directory) for line in probe.stdout.splitlines() if line.strip())
+
+
+def windows_program_in_use(directory):
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    enum = kernel.K32EnumProcesses
+    enum.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    enum.restype = wintypes.BOOL
+    open_process = kernel.OpenProcess
+    open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    open_process.restype = wintypes.HANDLE
+    image_name = kernel.QueryFullProcessImageNameW
+    image_name.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    image_name.restype = wintypes.BOOL
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+
+    count = 1024
+    used = wintypes.DWORD()
+    while True:
+        ids = (wintypes.DWORD * count)()
+        if not enum(ids, ctypes.sizeof(ids), ctypes.byref(used)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if used.value < ctypes.sizeof(ids):
+            break
+        count *= 2
+    image = ctypes.create_unicode_buffer(32768)
+    for pid in ids[:used.value // ctypes.sizeof(wintypes.DWORD)]:
+        if not pid:
+            continue
+        process = open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            continue
+        try:
+            size = wintypes.DWORD(len(image))
+            if image_name(process, 0, image, ctypes.byref(size)) and Path(image.value).is_relative_to(directory):
+                return True
+        finally:
+            close(process)
+    return False
 
 
 def external_rclone(path, system, machine, minimum, tool):

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -81,6 +82,19 @@ def verify_programs(current, version, host):
     assert backend.is_file() and backend.is_relative_to(current / "cli"), backend
 
 
+def verify_running_program_guard(current, host):
+    installer = runpy.run_path(str(INSTALLER))
+    node = current / "cli" / "backend" / ("node.exe" if host == "windows" else "node")
+    with subprocess.Popen([str(node), "-e", "console.log('ready');setTimeout(()=>{},10000)"],
+                          stdout=subprocess.PIPE, text=True) as running:
+        try:
+            assert running.stdout.readline().strip() == "ready"
+            assert installer["program_in_use"](current, platform.system()), current
+        finally:
+            running.terminate()
+            running.wait(timeout=10)
+
+
 def verify_rclone(prefix, host, arch, tool):
     managed = prefix / "deps" / "rclone"
     binary = managed / tool
@@ -116,6 +130,7 @@ def exercise(prefix, version, host, arch, system_driver):
     first = install(prefix, version, tool)
     assert "add --with-system-driver" in first, first
     verify_programs(current, version, host)
+    verify_running_program_guard(current, host)
     managed = verify_rclone(prefix, host, arch, tool)
     original_rclone = fingerprint(managed / tool)
     original_gui = fingerprint(gui_path(current, host))
