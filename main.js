@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { Engine } = require('./src/engine');
+const { INSTALL_COMMAND } = require('./src/mount-setup');
 const { validarChave } = require('./src/telegram');
 const { createBackup, restoreBackup } = require('./src/backup');
 const atualizacao = require('./src/atualizacao');
@@ -160,10 +161,9 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  const linkHosts = new Set(['my.telegram.org', 'rclone.org', 'winfsp.dev', 'macfuse.github.io', 'github.com']);
   win.webContents.setWindowOpenHandler(({ url }) => {
     const link = new URL(url);
-    if (link.protocol === 'https:' && linkHosts.has(link.hostname)) shell.openExternal(url).catch(() => {});
+    if (link.protocol === 'https:' && link.hostname === 'my.telegram.org') shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -210,7 +210,7 @@ function updateTray(state) {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Open ${PRODUCT}`, click: showWindow },
     m ? { label: 'Open drive', click: () => openMount().catch(reportActionError) }
-      : { label: 'Mount drive', enabled: !activeBackup && state.status === 'conectado' && state.rclone && (!WINDOWS || state.winfsp), click: () => doMount().catch(reportActionError) },
+      : { label: 'Mount drive', enabled: !activeBackup && state.status === 'conectado' && state.mountSetup.ready, click: () => doMount().catch(reportActionError) },
     ...(m ? [{ label: 'Unmount', enabled: !activeBackup, click: () => sessionAction(() => engine.unmount()).catch(reportActionError) }] : []),
     { type: 'separator' },
     { label: 'Quit', click: () => quitApp() },
@@ -416,6 +416,8 @@ ipcMain.handle('copiarWebDav', wrap(async (field) => {
   clipboard.writeText(connection[field]);
   return true;
 }));
+ipcMain.handle('copyMountSetupCommand', wrap(() => { clipboard.writeText(INSTALL_COMMAND); return true; }));
+ipcMain.handle('refreshMountSetup', wrap(() => stateForRenderer(engine.refreshMountSetup())));
 ipcMain.handle('letras', wrap(() => engine.refreshLetters()));
 ipcMain.handle('backup', wrap(() => engine.backupNow()));
 ipcMain.handle('chooseBackupPath', backupIpc(async (kind) => {

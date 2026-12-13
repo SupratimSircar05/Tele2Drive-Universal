@@ -12,6 +12,7 @@ async function probe() {
   const el = (id) => document.getElementById(id);
   const visible = (id) => !el(id).classList.contains('oculto');
   const expected = { win32: 'T', darwin: '/Users/test/Telegram files', linux: '/home/test/Telegram files' };
+  const rclone = { source: 'installer', path: '/fixture/deps/rclone/rclone' };
   const base = {
     status: 'conectado', hasApi: true, variante: 'public', rclone: true,
     stats: { bytes: 0, files: 0, dirs: 0 }, freeLetters: [], activity: [], log: [],
@@ -22,12 +23,14 @@ async function probe() {
   for (const platform of Object.keys(expected)) {
     const windows = platform === 'win32';
     const mountPath = windows ? null : expected[platform];
-    const state = { ...base, platform, mountPath, winfsp: windows, freeLetters: windows ? ['T'] : [] };
+    const driver = { name: { win32: 'WinFsp', darwin: 'macFUSE', linux: 'FUSE' }[platform], status: 'ready' };
+    const mountSetup = { ready: true, rclone, driver };
+    const state = { ...base, platform, mountPath, winfsp: windows, freeLetters: windows ? ['T'] : [], mountSetup };
     const mounted = { path: windows ? 'T:\\' : mountPath, letter: windows ? 'T' : null, mode: 'rclone' };
     render(state);
     const before = {
       letter: visible('driveLetter'), browse: visible('btPastaMontagem'), mountEnabled: !el('btMontar').disabled,
-      mountFolder: el('pastaMontagem').textContent, webdav: visible('webDavCard'),
+      mountFolder: el('pastaMontagem').textContent, webdav: visible('webDavCard'), setupHidden: !visible('mountDependencies'),
     };
     if (!windows) {
       api.__setResposta('escolherMontagem', { ok: true, data: `${mountPath} (chosen)` });
@@ -49,7 +52,8 @@ async function probe() {
       },
     };
   }
-  render({ ...base, platform: 'linux', mountPath: expected.linux, rclone: false });
+  const linux = { ...base, platform: 'linux', mountPath: expected.linux };
+  render({ ...linux, mountSetup: { ready: false, rclone: { source: 'missing', path: null }, driver: { name: 'FUSE', status: 'missing-helper' } } });
   api.__limparChamadas();
   el('btCopiarWebDavUrl').click();
   el('btCopiarWebDavPassword').click();
@@ -59,6 +63,26 @@ async function probe() {
     webdav: visible('webDavCard'), address: el('webDavUrl').textContent,
     copy: api.__chamadas().filter((call) => call.canal === 'copiarWebDav').map((call) => call.args),
   };
+  api.__setResposta('refreshMountSetup', { ok: true, data: { ...linux, mountSetup: { ready: true, rclone, driver: { name: 'FUSE', status: 'ready' } } } });
+  out.repair = {
+    open: el('mountDependencies').open, installerCopyVisible: visible('btCopyMountSetup'), missingText: el('mountSetupMessage').textContent.includes('rclone is missing'),
+  };
+  el('btCopyMountSetup').click();
+  el('btRefreshMountSetup').click();
+  await settle();
+  out.repair.copied = api.__chamadas().some((call) => call.canal === 'copyMountSetupCommand');
+  out.repair.rechecked = api.__chamadas().some((call) => call.canal === 'refreshMountSetup') && !el('btMontar').disabled && !visible('mountDependencies');
+  render({ ...linux, mountSetup: { ready: false, rclone, driver: { name: 'FUSE', status: 'access-denied' } } });
+  out.deviceDenied = el('btMontar').disabled && /\/dev\/fuse/.test(el('mountSetupMessage').textContent);
+  const mac = { ...base, platform: 'darwin', mountPath: expected.darwin };
+  const approval = { ready: true, rclone, driver: { name: 'macFUSE', status: 'approval-unverified', backend: 'fskit' } };
+  render({ ...mac, mountSetup: approval });
+  out.macApproval = {
+    collapsed: !el('mountDependencies').open, mountAllowed: !el('btMontar').disabled,
+    guidance: el('mountSetupMessage').textContent.includes('Login Items & Extensions'),
+  };
+  render({ ...mac, mountSetup: { ...approval, error: 'macOS blocked the extension' } });
+  out.macFailure = el('mountDependencies').open && el('mountSetupError').textContent === 'macOS blocked the extension';
   render({ ...base, status: 'desconectado', webdav: null });
   out.hiddenAfterSignOut = !visible('webDavCard') && el('webDavUrl').textContent === '';
   return out;
@@ -73,7 +97,7 @@ app.whenReady().then(async () => {
   for (const [platform, folder] of Object.entries({ win32: '', darwin: '/Users/test/Telegram files', linux: '/home/test/Telegram files' })) {
     const windows = platform === 'win32';
     assert.deepEqual(out[platform], {
-      before: { letter: windows, browse: !windows, mountEnabled: true, mountFolder: folder, webdav: true },
+      before: { letter: windows, browse: !windows, mountEnabled: true, mountFolder: folder, webdav: true, setupHidden: true },
       after: { mountTarget: windows ? 'T' : `${folder} (chosen)`, openCalled: true, unmount: true, mount: false, webdav: true },
     });
     console.log(`OK: ${platform} mount controls, target selection, open drive and WebDAV`);
@@ -81,8 +105,12 @@ app.whenReady().then(async () => {
   assert.deepEqual(out.webdavOnly, {
     mountDisabled: true, webdav: true, address: 'http://127.0.0.1:4200/', copy: [['url'], ['password']],
   });
+  assert.deepEqual(out.repair, { open: true, installerCopyVisible: true, missingText: true, copied: true, rechecked: true });
+  assert.equal(out.deviceDenied, true);
+  assert.deepEqual(out.macApproval, { collapsed: true, mountAllowed: true, guidance: true });
+  assert.equal(out.macFailure, true);
   assert.equal(out.hiddenAfterSignOut, true);
-  console.log('OK: WebDAV connection controls without mount tools, hidden after sign-out');
+  console.log('OK: WebDAV without mount tools, installer recovery, Linux device access, and macOS approval status');
   app.exit(0);
 }).catch((error) => {
   console.error(error);

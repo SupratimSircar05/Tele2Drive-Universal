@@ -5,6 +5,7 @@ const { contextBridge } = require('electron');
 const canais = [
   'estado', 'enviarCodigo', 'entrar', 'senha', 'qrIniciar', 'qrCancelar', 'pararReconexao',
   'limparPrevias', 'montar', 'desmontar', 'escolherMontagem', 'copiarWebDav', 'abrirUnidade', 'letras', 'backup',
+  'copyMountSetupCommand', 'refreshMountSetup',
   'chooseBackupPath', 'runBackup', 'cancelBackup', 'retryBackupIndex',
   'conversas', 'salvarSync', 'sincronizar', 'buscarMudancas', 'reativarPasta', 'esquecerPasta',
   'sair', 'abrirDados', 'opcoes', 'salvarOpcoes', 'escolherPastaCache', 'validarChaveApi',

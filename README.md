@@ -16,11 +16,13 @@ With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, ru
 uv run --no-project https://raw.githubusercontent.com/SupratimSircar05/Tele2Drive-Universal/main/install.py
 ```
 
-The [installer](install.py) detects x64 or ARM64, checks the release downloads against SHA-256, and installs the desktop app and CLI for your account. It uses the latest stable release, or the newest prerelease while there is no stable release. Run the same command again to update.
+The [installer](install.py) detects x64 or ARM64, checks the release downloads against SHA-256, and sets up the desktop app, CLI, rclone, and the filesystem driver for your platform. Run it as your normal user. The installer requests administrator access only when needed to install a system driver. macOS may also ask you to approve the filesystem extension.
+
+Rerun the same command to repair missing files or update. The installer checks each component and downloads only missing, damaged, or changed packages. It keeps your Telegram login, API keys, encryption keys, drive index, backups, and mount settings in their existing profiles. If you placed a custom profile inside a program folder, the installer protects that folder and reports how to proceed. Close the app and any running CLI commands when prompted so they can finish pending writes.
 
 Open **Tele2Drive Universal** from Start on Windows, your home **Applications** folder on macOS, or your application menu on Linux. Use `cli-anything-tele2drive` in a new terminal on Windows. On macOS and Linux, add `~/.local/bin` to PATH if your shell does not already include it. The installer prints the exact paths to both apps.
 
-For a specific release, append `--version v1.0.0-beta.3`. Append `--prefix "./Tele2Drive"` for an isolated install without launchers or PATH changes. If you want a drive letter or mounted folder, install the [mount dependencies](#mount-in-your-file-manager) separately.
+The command picks the latest stable release, or the newest prerelease while there is no stable release. Append `--version TAG` to select a specific release, or `--skip-mount-tools` to install the apps for WebDAV access. A custom `--prefix "./Tele2Drive"` keeps the app and rclone in that directory. Add `--with-system-driver` to set up the system driver for a custom prefix.
 
 ### Download manually
 
@@ -57,13 +59,15 @@ Enter the API hash, CLI profile password, and Telegram verification details at t
 
 ## Mount in your file manager
 
-Native mounting requires [rclone](https://rclone.org/downloads/) plus a filesystem driver. Set `TELE2DRIVE_RCLONE` to the full path of the rclone executable if the app cannot find it.
+Run the [one-command installer](#one-command) to set up native mounting. After signing in, open **Drive** and choose a mount target. The app checks the mount tools and offers the same installer command when setup needs attention.
 
-| Platform | Mount dependency | Mount target |
+| Platform | Driver configured by the installer | Mount target |
 | --- | --- | --- |
 | Windows | [WinFsp](https://winfsp.dev/rel/) | Free drive letter, such as `T:` |
-| macOS | [macFUSE](https://macfuse.github.io/) and the official rclone binary with mount support | Empty local folder, such as `~/Tele2Drive Universal` |
-| Linux | FUSE with `fusermount3` or the helper required by your rclone build | Empty local folder, such as `~/Tele2Drive Universal` |
+| macOS | [macFUSE](https://macfuse.github.io/), using FSKit on macOS 15.4 or later | Empty local folder, such as `~/Tele2Drive Universal` |
+| Linux | Your existing FUSE helper, or FUSE3 from your distribution’s package manager, with access to `/dev/fuse` | Empty local folder, such as `~/Tele2Drive Universal` |
+
+If the OS requests extension approval or a restart, finish that step and check the mount status again. Linux containers need their host to expose `/dev/fuse`. Advanced setups can still select a separate rclone executable with `TELE2DRIVE_RCLONE`.
 
 On the CLI, run `cli-anything-tele2drive mount T:` on Windows or `cli-anything-tele2drive mount "$HOME/Tele2Drive Universal"` on macOS or Linux. Keep it running for the duration of the mount and stop it with Ctrl+C. To use WebDAV without installing a driver, run `cli-anything-tele2drive serve` or use the desktop app's local WebDAV details.
 

@@ -146,6 +146,8 @@ details summary { cursor: pointer; color: var(--azul); font-size: 13px; margin-b
 
 #mountDependencies summary { margin: 0; }
 #mountDependencies p { margin: 8px 0 0; color: var(--suave); }
+#mountDependencies .acoes { margin-top: 12px; }
+#mountSetupError { overflow-wrap: anywhere; }
 #opcoesMiniaturas { display: grid; gap: 8px; }
 .backup-fields { display: grid; gap: 12px; min-width: 0; border: 0; margin: 0; padding: 0; }
 .backup-fields:disabled { opacity: .72; }

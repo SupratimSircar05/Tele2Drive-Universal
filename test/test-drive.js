@@ -13,6 +13,7 @@ const { promisify } = require('node:util');
 const { IndexStore } = require('../src/index-store');
 const { DriveServer } = require('../src/webdav');
 const { Mounter, freeLetters, findRclone } = require('../src/mount');
+const { INSTALL_COMMAND, canUseFsKit, installedRclone } = require('../src/mount-setup');
 
 class FakeStorage {
   constructor(dir) { this.dir = dir; this.n = 1; this.uploads = 0; this.deleted = []; fs.mkdirSync(dir, { recursive: true }); }
@@ -25,6 +26,55 @@ class FakeStorage {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (b) => crypto.createHash('sha1').update(b).digest('hex');
 
+function testManagedMountTools(base) {
+  const installed = path.join(fs.realpathSync(base), 'a custom Tele2Drive prefix');
+  const current = path.join(installed, 'current');
+  const cli = path.join(current, 'cli', 'backend', 'src');
+  const asar = path.join(current, 'gui', 'Tele2Drive Universal.app', 'Contents', 'Resources', 'app.asar', 'src');
+  fs.mkdirSync(cli, { recursive: true });
+  fs.mkdirSync(asar, { recursive: true });
+  const managed = path.join(installed, 'deps', 'rclone', process.platform === 'win32' ? 'rclone.exe' : 'rclone');
+  fs.mkdirSync(path.dirname(managed), { recursive: true });
+  fs.writeFileSync(managed, 'fixture executable', { mode: 0o755 });
+  const marker = path.join(current, '.install-id');
+  fs.writeFileSync(marker, 'other/repository\nv1.0.0\n');
+  assert.strictEqual(installedRclone([cli, asar]), null);
+  fs.writeFileSync(marker, 'SupratimSircar05/Tele2Drive-Universal\r\nv1.0.0-beta.9\r\nmacos-arm64\r\n');
+  assert.deepStrictEqual(installedRclone([cli]), { path: managed, source: 'installer' });
+  assert.deepStrictEqual(installedRclone([asar]), { path: managed, source: 'installer' });
+  assert.strictEqual(installedRclone([asar], installed), null);
+  const location = path.join(cli, 'mount-setup.js');
+  fs.copyFileSync(require.resolve('../src/mount-setup'), location);
+  const installedSetup = require(location);
+  const old = process.env.TELE2DRIVE_RCLONE;
+  try {
+    delete process.env.TELE2DRIVE_RCLONE;
+    assert.deepStrictEqual(installedSetup.resolveRclone(), { path: managed, source: 'installer' });
+    const external = path.join(base, 'system tools', path.basename(managed));
+    fs.mkdirSync(path.dirname(external), { recursive: true });
+    fs.copyFileSync(managed, external);
+    const receipt = path.join(path.dirname(managed), 'receipt.json');
+    fs.writeFileSync(receipt, JSON.stringify({ external_path: external, version: 'v1.76.1', platform: process.platform }));
+    assert.deepStrictEqual(installedSetup.resolveRclone(), { path: managed, source: 'installer' });
+    fs.rmSync(managed);
+    assert.deepStrictEqual(installedSetup.resolveRclone(), { path: external, source: 'installer-system' });
+    fs.writeFileSync(receipt, JSON.stringify({ external_path: process.execPath }));
+    assert.strictEqual(installedRclone([cli]), null);
+    process.env.TELE2DRIVE_RCLONE = process.execPath;
+    assert.deepStrictEqual(installedSetup.resolveRclone(), { path: process.execPath, source: 'override' });
+    process.env.TELE2DRIVE_RCLONE = path.join(installed, 'missing');
+    assert.deepStrictEqual(installedSetup.resolveRclone(), { path: null, source: 'override' });
+  } finally {
+    if (old === undefined) delete process.env.TELE2DRIVE_RCLONE;
+    else process.env.TELE2DRIVE_RCLONE = old;
+  }
+  assert.strictEqual(canUseFsKit('24.3.0'), false);
+  assert.strictEqual(canUseFsKit('24.4.0'), true);
+  assert.strictEqual(canUseFsKit('25.0.0'), true);
+  assert.ok(fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8').includes(INSTALL_COMMAND));
+  console.log('OK: installer-managed dependency lookup and receipt reuse for GUI and CLI, explicit override, and Apple backend version gate');
+}
+
 (async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'teledisco-test-'));
   const index = new IndexStore(path.join(base, 'indice.json'));
@@ -35,6 +85,7 @@ const sha = (b) => crypto.createHash('sha1').update(b).digest('hex');
   console.log('servidor na porta', port);
 
   try {
+    testManagedMountTools(base);
     // 1) testes HTTP diretos
     const H = { Authorization: `Bearer ${token}` };
     let r = await fetch(`http://127.0.0.1:${port}/`, { method: 'PROPFIND', headers: { ...H, Depth: '1' } });

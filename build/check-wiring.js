@@ -36,7 +36,7 @@ const checks = {
   'update link restricted': /url\.startsWith\(`https:\/\/github\.com\/\$\{atualizacao\.REPO\}\/releases\//.test(main),
   'no youtube link': !/youtube|YT_URL|abrirLink/i.test(main + js + html),
   'footer credit': /Created by <b>Xerife Tech<\/b> · English fork by <b>dimzfrantic<\/b>/.test(html),
-  'preload and main mount wiring': ['escolherMontagem', 'copiarWebDav', 'abrirUnidade', 'montar', 'desmontar']
+  'preload and main mount wiring': ['escolherMontagem', 'copiarWebDav', 'abrirUnidade', 'montar', 'desmontar', 'copyMountSetupCommand', 'refreshMountSetup']
     .every((name) => main.includes(`ipcMain.handle('${name}'`) && preload.includes(`call('${name}')`)),
   'preload and main backup wiring': ['chooseBackupPath', 'runBackup', 'cancelBackup', 'retryBackupIndex']
     .every((name) => main.includes(`ipcMain.handle('${name}'`) && preload.includes(`call('${name}')`)),

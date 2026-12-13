@@ -1,4 +1,4 @@
-Tele2Drive Universal brings the Telegram-backed drive to Windows, macOS, and Linux. This beta adds encrypted file and system-image backups to the desktop app and CLI.
+The Tele2Drive Universal installer now sets up native mounting on Windows, macOS, and Linux. Rerun the same command to repair or update individual components while keeping your existing profiles, keys, and drive data.
 
 ## Download
 
@@ -22,7 +22,7 @@ Run the [one-command installer](https://supratimsircar05.github.io/Tele2Drive-Un
 ## Get started
 
 - Create your own Telegram API credentials at [my.telegram.org](https://my.telegram.org). Sign in through the app or use `cli-anything-tele2drive auth configure YOUR_API_ID` followed by `cli-anything-tele2drive auth login`.
-- For a native mount, install rclone and the platform's filesystem driver. Use WinFsp on Windows, macFUSE on macOS, or FUSE on Linux. The CLI and local WebDAV also work independently of those drivers.
+- For native mounting, run the [one-command installer](https://supratimsircar05.github.io/Tele2Drive-Universal/#install). It configures rclone with WinFsp on Windows, macFUSE on macOS, or FUSE3 on Linux. The system may request administrator access, macOS extension approval, or a restart.
 - The existing Tele2Drive channel and index format are preserved. The desktop and CLI keep separate local login profiles.
 
 [Installation guide](https://github.com/SupratimSircar05/Tele2Drive-Universal#install) · [CLI reference](https://github.com/SupratimSircar05/Tele2Drive-Universal/tree/main/agent-harness/cli_anything/tele2drive#tele2drive-universal-cli)

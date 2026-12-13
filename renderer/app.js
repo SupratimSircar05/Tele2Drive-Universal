@@ -25,7 +25,7 @@ function updateBackupLocks() {
   $('btSair').disabled = busy;
   if (estado) {
     const windows = estado.platform === 'win32';
-    const tools = estado.rclone && (!windows || estado.winfsp);
+    const tools = estado.mountSetup?.ready;
     const hasTarget = windows ? $('letra').value : (mountFolderDraft || estado.mountPath);
     $('btMontar').disabled = busy || mounting || !tools || !hasTarget;
   }
@@ -50,6 +50,40 @@ async function chamar(botao, fn, ...args) {
 
 function mostrar(id) {
   for (const s of document.querySelectorAll('.tela')) s.classList.toggle('oculto', s.id !== id);
+}
+
+function renderMountSetup(s) {
+  const card = $('mountDependencies');
+  const setup = s.mountSetup;
+  const approval = setup?.driver.status === 'approval-unverified';
+  const hidden = !setup || !!s.mounted || (setup.ready && !approval && !setup.error);
+  card.classList.toggle('oculto', hidden);
+  if (hidden) { delete card.dataset.status; return; }
+
+  const override = setup.rclone.source === 'override' && !setup.rclone.path;
+  const missingDriver = setup.driver.status === 'missing';
+  const blockedDevice = ['missing-device', 'access-denied'].includes(setup.driver.status);
+  let message;
+  if (override) message = 'TELE2DRIVE_RCLONE does not point to an executable. Correct or remove that override, then reopen the app.';
+  else if (!setup.rclone.path) message = missingDriver ? `rclone and ${setup.driver.name} are missing.` : 'rclone is missing.';
+  else if (missingDriver) message = `${setup.driver.name} is missing. Respond to any operating system prompts when the installer sets it up.`;
+  else if (setup.driver.status === 'missing-helper') message = 'Linux could not find the FUSE mount helper. Run the installer to check FUSE setup.';
+  else if (blockedDevice) message = 'The app cannot use /dev/fuse. Check that the host exposes the device and allows your user to open it.';
+  else if (approval && setup.driver.backend === 'fskit') message = 'macFUSE is installed. If macOS asks for approval, enable macFUSE in System Settings → General → Login Items & Extensions under File System Extensions, then try mounting again.';
+  else if (approval) message = 'macFUSE is installed. If macOS blocks the mount, check System Settings → Privacy & Security for a macFUSE approval prompt and follow the on-screen instructions.';
+  else if (!setup.ready) message = 'Native mounting is unavailable on this platform.';
+  else message = 'The last mount could not start. Check setup or run the installer to repair the mount tools.';
+
+  const canRepair = !override && setup.driver.status !== 'unsupported' && (!setup.ready || !!setup.error);
+  const status = `${setup.driver.status}/${setup.rclone.source}/${!!setup.error}`;
+  if (card.dataset.status !== status) card.open = !setup.ready || !!setup.error;
+  card.dataset.status = status;
+  $('mountSetupTitle').textContent = setup.error ? 'Mount recovery' : approval && setup.ready ? 'macFUSE approval' : 'Mount setup';
+  $('mountSetupMessage').textContent = message;
+  $('mountSetupError').textContent = setup.error || '';
+  $('mountSetupError').classList.toggle('oculto', !setup.error);
+  $('btCopyMountSetup').classList.toggle('oculto', !canRepair);
+  $('mountSetupInstallerHint').classList.toggle('oculto', !canRepair);
 }
 
 function render(s) {
@@ -101,11 +135,11 @@ function render(s) {
   const windows = s.platform === 'win32';
   const m = s.mounted;
   if (!logado) mountFolderDraft = undefined;
-  const hasMountTools = s.rclone && (!windows || s.winfsp);
+  const hasMountTools = s.mountSetup?.ready;
   const mountFolder = m?.path || mountFolderDraft || s.mountPath;
   $('disco').classList.toggle('montado', !!m);
   $('discoTitulo').textContent = m?.letter ? `Drive ${m.letter}:` : 'Drive';
-  $('discoSub').textContent = m ? 'Mounted' : mounting ? 'Mounting…' : hasMountTools ? 'Ready to mount' : 'Mount tools required';
+  $('discoSub').textContent = m ? 'Mounted' : mounting ? 'Mounting…' : hasMountTools ? 'Ready to mount' : 'Mount setup incomplete';
   $('pastaMontagem').textContent = mountFolder || '';
   $('pastaMontagem').classList.toggle('oculto', windows || !mountFolder);
   $('driveLetter').classList.toggle('oculto', !windows);
@@ -129,13 +163,7 @@ function render(s) {
   $('nArq').textContent = s.stats.files.toLocaleString('en-US');
   $('nPastas').textContent = s.stats.dirs.toLocaleString('en-US');
   $('nUso').textContent = fmt(s.stats.bytes);
-  $('mountDependencies').classList.toggle('oculto', !!m || (windows && hasMountTools));
-  if (!hasMountTools && s.platform && $('mountDependencies').dataset.missingTools !== 'true') $('mountDependencies').open = true;
-  $('mountDependencies').dataset.missingTools = String(!hasMountTools);
-  $('mountRcloneDependency').classList.toggle('oculto', s.rclone);
-  $('winMountDependency').classList.toggle('oculto', !windows || s.winfsp);
-  $('macMountDependency').classList.toggle('oculto', s.platform !== 'darwin');
-  $('linuxMountDependency').classList.toggle('oculto', s.platform !== 'linux');
+  renderMountSetup(s);
   $('webDavCard').classList.toggle('oculto', !s.webdav);
   $('webDavUrl').textContent = s.webdav?.url || '';
   $('opcoesMiniaturas').classList.toggle('oculto', !windows);
@@ -236,6 +264,15 @@ $('btCopiarWebDavUrl').onclick = async () => {
 };
 $('btCopiarWebDavPassword').onclick = async () => {
   if (await chamar($('btCopiarWebDavPassword'), 'copiarWebDav', 'password')) toast('WebDAV password copied.');
+};
+$('btCopyMountSetup').onclick = async () => {
+  if (await chamar($('btCopyMountSetup'), 'copyMountSetupCommand')) toast('Installer command copied.');
+};
+$('btRefreshMountSetup').onclick = async () => {
+  const state = await chamar($('btRefreshMountSetup'), 'refreshMountSetup');
+  if (!state) return;
+  render(state);
+  toast(state.mountSetup.ready ? 'Mount tools are available.' : 'Mount setup still needs attention.');
 };
 $('btAbrir').onclick = () => chamar($('btAbrir'), 'abrirUnidade');
 $('btOutraConta').onclick = () => { qrPedido = false; api.pararReconexao(); };

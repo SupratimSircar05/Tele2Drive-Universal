@@ -102,6 +102,17 @@
       </div>
     </div>
     <p class="dica oculto" id="dicaMontagem"></p>
+    <details class="cartao oculto" id="mountDependencies">
+      <summary id="mountSetupTitle">Mount setup</summary>
+      <p id="mountSetupMessage"></p>
+      <p class="oculto" id="mountSetupError"></p>
+      <p class="dica" id="mountSetupInstallerHint">Paste the installer command into a terminal to set up the mount components. If you used a custom install location, pass the same <code>--prefix</code>.</p>
+      <p class="dica">You can use local WebDAV while mount setup is incomplete.</p>
+      <div class="acoes">
+        <button class="sec" id="btCopyMountSetup" type="button">Copy installer command</button>
+        <button class="sec" id="btRefreshMountSetup" type="button">Check again</button>
+      </div>
+    </details>
 
     <div class="grade">
       <div class="numero"><b id="nArq">0</b><span>files</span></div>
@@ -123,13 +134,6 @@
       </div>
       <p class="dica">WebDAV stays active while you are signed in. Restarting the app changes the address and password.</p>
     </div>
-    <details class="cartao oculto" id="mountDependencies">
-      <summary>Mount requirements</summary>
-      <p class="oculto" id="mountRcloneDependency">Install <a href="https://rclone.org/downloads/" target="_blank" rel="noopener">rclone</a> and add it to your system path. Restart the app after changing your system path.</p>
-      <p class="oculto" id="winMountDependency">Install <a href="https://winfsp.dev/rel/" target="_blank" rel="noopener">WinFsp</a> for Windows mounts.</p>
-      <p class="oculto" id="macMountDependency">See the <a href="https://rclone.org/commands/rclone_mount/#macos" target="_blank" rel="noopener">rclone macOS mount instructions</a> for supported drivers and rclone builds.</p>
-      <p class="oculto" id="linuxMountDependency">Install your distribution’s FUSE package and make sure your user can access <code>/dev/fuse</code>.</p>
-    </details>
   </section>
 
   <section id="telaBackups" class="tela oculto">

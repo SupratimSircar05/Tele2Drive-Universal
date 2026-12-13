@@ -7,7 +7,7 @@ const os = require('os');
 const { IndexStore } = require('./index-store');
 const { TelegramStorage } = require('./telegram');
 const { DriveServer } = require('./webdav');
-const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo, contains } = require('./mount');
+const { Mounter, freeLetters, limparCacheAntigo, contains } = require('./mount');
 const { lerChaveEmbutida } = require('./chave-api');
 const QRCode = require('qrcode');
 const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal } = require('./sync');
@@ -81,10 +81,13 @@ class Engine {
 
   async refreshLetters() { this._letters = await freeLetters(this.mounter.letter); this._emit(); return this._letters; }
 
+  refreshMountSetup() { this.mounter.mountSetup(true); this._emit(); return this.state(); }
+
   _emit() { clearTimeout(this._emitT); this._emitT = setTimeout(() => this.onState(this.state()), 100); }
 
   state() {
     const s = this.index.stats();
+    const mountSetup = this.mounter.mountSetup();
     return {
       status: this.status,
       semRede: !!this._semRede,
@@ -105,8 +108,9 @@ class Engine {
       cachePreviasMB: this._limitePrevias(),
       cifra: this._cifraInfo(),
       freeLetters: this._letters || [],
-      winfsp: winfspInstalled(),
-      rclone: this.mounter.hasRclone(),
+      winfsp: WINDOWS && mountSetup.driver.status === 'ready',
+      rclone: !!mountSetup.rclone.path,
+      mountSetup,
       stats: s,
       activity: this._atividadeVisivel(),
       log: this.logLines.slice(-80),

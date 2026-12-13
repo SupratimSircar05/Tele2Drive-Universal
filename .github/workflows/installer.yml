@@ -5,12 +5,17 @@ on:
     paths:
       - install.py
       - .github/workflows/installer.yml
+      - test/verify-installer.py
   workflow_dispatch:
     inputs:
       version:
         description: Published version tag to install
         type: string
-        default: v1.0.0-beta.3
+        default: v1.0.0-beta.5
+      system_driver:
+        description: Also provision the OS mount driver on the disposable hosted runners
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +24,7 @@ jobs:
   install:
     name: ${{ matrix.platform }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +39,8 @@ jobs:
       run:
         shell: bash
     env:
-      INSTALL_VERSION: ${{ inputs.version || 'v1.0.0-beta.3' }}
+      INSTALL_VERSION: ${{ inputs.version || 'v1.0.0-beta.5' }}
+      INSTALL_SYSTEM_DRIVER: ${{ inputs.system_driver && '1' || '0' }}
       TEST_PLATFORM: ${{ matrix.platform }}
       TEST_ARCH: ${{ matrix.arch }}
     steps:
@@ -45,54 +51,11 @@ jobs:
         with:
           python-version: "3.13"
           architecture: ${{ matrix.arch }}
-      - name: Install and rerun using the same prefix
+      - name: Verify installation, repair, data protection and rollback
         env:
-          INSTALL_TEST_DIR: ${{ runner.temp }}/Tele2Drive installer smoke
+          INSTALL_TEST_ROOT: ${{ runner.temp }}
         run: |
-          printf 'INSTALL_TEST_DIR=%s\n' "$INSTALL_TEST_DIR" >> "$GITHUB_ENV"
-          python install.py --prefix "$INSTALL_TEST_DIR" --version "$INSTALL_VERSION"
-          python install.py --prefix "$INSTALL_TEST_DIR" --version "$INSTALL_VERSION"
-      - name: Verify both installed applications
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import platform
-          import re
-          import subprocess
-          import tempfile
-          from pathlib import Path
-
-          arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
-          assert arch.get(platform.machine().lower()) == os.environ["TEST_ARCH"]
-          prefix = Path(os.environ["INSTALL_TEST_DIR"]).resolve()
-          current = prefix / "current"
-          target = os.environ["TEST_PLATFORM"]
-          gui_dir = current / "gui"
-          gui = {
-              "windows": gui_dir / "Tele2Drive Universal.exe",
-              "macos": gui_dir / "Tele2Drive Universal.app" / "Contents" / "MacOS" / "Tele2Drive Universal",
-              "linux": gui_dir / "tele2drive-universal",
-          }[target]
-          cli = current / "cli" / ("cli-anything-tele2drive.exe" if target == "windows" else "cli-anything-tele2drive")
-          for executable in (gui, cli):
-              assert executable.is_file() and os.access(executable, os.X_OK), executable
-              assert executable.resolve().is_relative_to(prefix), executable
-          if target == "macos":
-              subprocess.run(["codesign", "--verify", "--deep", "--strict", str(gui_dir / "Tele2Drive Universal.app")], check=True)
-
-          version = os.environ["INSTALL_VERSION"].removeprefix("v")
-          version = re.sub(r"-alpha\.", "a", version)
-          version = re.sub(r"-beta\.", "b", version)
-          version = re.sub(r"-rc\.", "rc", version)
-          output = subprocess.check_output([str(cli), "--version"], text=True, timeout=30)
-          assert output.strip().endswith("version " + version), output
-          with tempfile.TemporaryDirectory() as profile:
-              raw = subprocess.check_output([str(cli), "--json", "--profile", profile, "status"], text=True, timeout=30)
-              result = json.loads(raw)
-              assert result["ok"] and result["data"]["configured"] is False, result
-              backend = Path(result["data"]["backend"]).resolve()
-              assert backend.is_relative_to((current / "cli").resolve()) and backend.is_file(), backend
-          print(output.strip())
-          print(f"Verified GUI at {gui}")
-          PY
+          driver=()
+          if [[ "$INSTALL_SYSTEM_DRIVER" == 1 ]]; then driver+=(--system-driver); fi
+          python test/verify-installer.py --version "$INSTALL_VERSION" --platform "$TEST_PLATFORM" \
+            --arch "$TEST_ARCH" --scratch "$INSTALL_TEST_ROOT" "${driver[@]}"

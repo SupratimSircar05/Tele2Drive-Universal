@@ -3,40 +3,12 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { contains, inspectMountSetup, resolveRclone, winfspInstalled } = require('./mount-setup');
 
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
 
-function winfspInstalled() {
-  if (!isWindows) return false;
-  const systemDrive = process.env.SystemDrive || 'C:';
-  const roots = [
-    process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.ProgramW6432,
-    path.join(systemDrive + path.sep, 'Program Files (x86)'),
-  ].filter(Boolean);
-  return roots.some((root) => ['x64', 'a64', 'x86'].some((arch) => (
-    fs.existsSync(path.join(root, 'WinFsp', 'bin', `winfsp-${arch}.dll`))
-  )));
-}
-
-function findRclone(explicit, mountRoot) {
-  const exe = isWindows ? 'rclone.exe' : 'rclone';
-  const userRoot = process.env.LOCALAPPDATA;
-  const extra = isWindows ? [
-    userRoot && path.join(userRoot, 'Microsoft', 'WinGet', 'Links'),
-    userRoot && path.join(userRoot, 'Programs', 'rclone'),
-    process.env.USERPROFILE && path.join(process.env.USERPROFILE, 'scoop', 'shims'),
-  ] : ['/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin', '/usr/bin'];
-  const folders = [...(process.env.PATH || '').split(path.delimiter), ...extra].filter(path.isAbsolute);
-  const candidates = [explicit, process.env.TELE2DRIVE_RCLONE, ...folders.map((dir) => path.join(dir, exe))];
-  return candidates.find((file) => {
-    if (!file || !path.isAbsolute(file) || (mountRoot && contains(mountRoot, file))) return false;
-    try {
-      fs.accessSync(file, fs.constants.X_OK);
-      return fs.statSync(file).isFile();
-    } catch { return false; }
-  }) || null;
-}
+function findRclone(explicit, mountRoot) { return resolveRclone(explicit, mountRoot).path; }
 
 // Do not synchronously access a mount served by this process.
 const driveExists = (letter) => new Promise((resolve) => {
@@ -55,11 +27,6 @@ async function freeLetters(skip) {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function contains(dir, location) {
-  const relative = path.relative(dir, location);
-  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
-}
 
 async function prepareDirectory(destination, protectedDirs) {
   if (typeof destination !== 'string' || !path.isAbsolute(destination)) {
@@ -134,9 +101,24 @@ class Mounter {
     this.letter = null;
     this.path = null;
     this.starting = null;
+    this.setup = null;
+    this.setupChecked = 0;
+    this.setupError = null;
+    this.verifiedBackend = null;
   }
 
-  hasRclone() { return !!findRclone(this.rclonePath, this.path); }
+  mountSetup(refresh = false) {
+    // Once mounted, keep the lookup from probing a PATH symlink into our own drive.
+    if (!this.setup || (!this.path && (refresh || Date.now() - this.setupChecked > 3000))) {
+      this.setup = inspectMountSetup(this.rclonePath, this.path);
+      this.setupChecked = Date.now();
+    }
+    const { driver, rclone, ready } = this.setup;
+    const verified = driver.status === 'approval-unverified' && driver.backend === this.verifiedBackend;
+    return { ready, rclone, driver: verified ? { ...driver, status: 'ready' } : driver, error: this.setupError };
+  }
+
+  hasRclone() { return !!this.mountSetup().rclone.path; }
 
   get mounted() {
     return this.path ? { path: this.path, letter: this.letter, mode: this.mode } : null;
@@ -158,8 +140,19 @@ class Mounter {
     if (!Number.isInteger(port) || port <= 0 || port > 65535 || typeof token !== 'string' || !token) {
       throw new Error('A running authenticated WebDAV server is required.');
     }
-    const binary = findRclone(this.rclonePath);
-    if (!binary) throw new Error('Install rclone and restart the app or set TELE2DRIVE_RCLONE to its executable path. WebDAV is available without rclone.');
+    const setup = this.mountSetup(true);
+    this.setupError = null;
+    if (!setup.rclone.path) {
+      throw new Error(setup.rclone.source === 'override'
+        ? 'TELE2DRIVE_RCLONE does not name an executable. Correct the path or unset it, then restart.'
+        : 'The mount tool is missing. Run the Tele2Drive installer to set it up. WebDAV is available now.');
+    }
+    if (!setup.ready) {
+      const issue = setup.driver.status === 'access-denied' ? 'This user cannot access /dev/fuse.'
+        : setup.driver.status === 'missing-device' ? 'The host has not exposed /dev/fuse.'
+          : `${setup.driver.name} is missing.`;
+      throw new Error(`${issue} Run the Tele2Drive installer to check mount setup. WebDAV is available now.`);
+    }
     let target, mountPoint, before;
     if (isWindows) {
       letter = String(letter || 'T').trim().toUpperCase().replace(/:$/, '');
@@ -191,14 +184,17 @@ class Mounter {
       `--cache-dir=${this.cacheDir}`,
       ...(isWindows || isMac ? [`--volname=${label || 'Tele2Drive Universal'}`] : []),
       ...(isWindows ? ['-o', 'FileSystemName=Tele2Drive'] : []),
+      ...(setup.driver.backend === 'fskit' ? ['-o', 'backend=fskit', '-o', 'local', '--noapplexattr'] : []),
       '--log-level=NOTICE', '--no-checksum', `--config=${conf}`,
     ];
     this.log('Mounting with rclone at', mountPoint, comCache ? '(disk cache enabled)' : '(direct upload)');
-    const proc = spawn(binary, args, {
+    const helperPath = setup.driver.helper && [path.dirname(setup.driver.helper), process.env.PATH].filter(Boolean).join(path.delimiter);
+    const proc = spawn(setup.rclone.path, args, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env, TMPDIR: tmpRclone, TEMP: tmpRclone, TMP: tmpRclone,
+        ...(helperPath ? { PATH: helperPath } : {}),
         RCLONE_WEBDAV_BEARER_TOKEN: token,
       },
     });
@@ -235,13 +231,15 @@ class Mounter {
           .then((current) => current.dev !== before.dev || current.ino !== before.ino, () => false);
         if (ready && !exited && !start.cancelled) {
           this.mode = 'rclone'; this.letter = isWindows ? letter : null; this.path = target;
+          this.verifiedBackend = setup.driver.backend;
           return this.mounted;
         }
         if (!exited && !start.cancelled) await Promise.race([finished, sleep(250)]);
       }
       if (start.cancelled) throw new Error('Mount cancelled.');
-      const driver = isWindows ? 'WinFsp' : isMac ? 'macFUSE and an rclone build with mount support' : 'FUSE and fusermount';
-      throw new Error(`rclone could not mount. Check that ${driver} is installed.${lastError ? ' ' + lastError : ''}`);
+      this.verifiedBackend = null;
+      this.setupError = lastError.slice(0, 500) || 'The drive did not appear before the mount timed out.';
+      throw new Error(`Could not mount the drive. ${this.setupError}`);
     } catch (error) {
       await this.unmount();
       throw error;
