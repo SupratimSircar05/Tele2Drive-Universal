@@ -221,6 +221,10 @@ async function testOverlappingPuts(server, storage, port, headers) {
 
   assert.strictEqual((await put('/older-empty', '')).status, 204);
   assert.strictEqual(await read('/older-empty'), '');
+  for (const name of ['empty', 'nonempty', 'failed']) {
+    const response = await fetch(`${url}/older-${name}`, { method: 'DELETE', headers });
+    assert.strictEqual(response.status, 204);
+  }
   console.log('OK: later successful PUTs retain their exact bytes, superseded parts are cleaned, and subsequent truncation still works');
 }
 

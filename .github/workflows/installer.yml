@@ -12,7 +12,7 @@ on:
       version:
         description: Published version tag to install
         type: string
-        default: v1.0.0-beta.5
+        default: v1.0.0-rc.2
       system_driver:
         description: Also provision the OS mount driver on the disposable hosted runners
         type: boolean
@@ -40,7 +40,7 @@ jobs:
       run:
         shell: bash
     env:
-      INSTALL_VERSION: ${{ inputs.version || 'v1.0.0-beta.5' }}
+      INSTALL_VERSION: ${{ inputs.version || 'v1.0.0-rc.2' }}
       INSTALL_SYSTEM_DRIVER: ${{ inputs.system_driver && '1' || '0' }}
       TEST_PLATFORM: ${{ matrix.platform }}
       TEST_ARCH: ${{ matrix.arch }}
