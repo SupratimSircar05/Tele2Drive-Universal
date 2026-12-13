@@ -1,6 +1,6 @@
 'use strict';
 // Servidor WebDAV local (127.0.0.1) que expõe o índice + Telegram como sistema de arquivos.
-// O rclone (com WinFsp) monta este servidor como letra de unidade no Windows.
+// rclone and other WebDAV clients connect here to read and write the drive.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -26,13 +26,17 @@ class DriveServer {
    * @param {import('./index-store').IndexStore} o.index
    * @param {object} o.storage  backend com uploadFile/readRange/deleteMessages
    * @param {string} [o.tmpDir] (não usado: o envio é direto, sem arquivo temporário)
-   * @param {string} [o.token]  token Bearer exigido (rclone envia)
+   * @param {string} [o.token]  last component of Bearer or HTTP Basic credentials
    */
   constructor({ index, storage, tmpDir, token, log, onActivity, ganchos }) {
     this.index = index;
     this.ganchos = ganchos || {}; // canalPara, aoCriarPasta, aoMover, antesDeApagar (pastas = canais)
     this.storage = storage;
     this.token = token || null;
+    this.auth = token ? [
+      Buffer.from(`Bearer ${token}`),
+      Buffer.from(`Basic ${Buffer.from(`tele2drive:${token}`).toString('base64')}`),
+    ] : [];
     this.log = log || (() => {});
     this.onActivity = onActivity || (() => {});
     this.server = null;
@@ -52,10 +56,16 @@ class DriveServer {
     });
   }
 
-  close() { return new Promise((r) => (this.server ? this.server.close(() => r()) : r())); }
+  close() {
+    if (!this.server) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.server.close(resolve);
+      this.server.closeIdleConnections?.();
+    });
+  }
 
   _fail(res, e) {
-    const map = { ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EACCES: 403, EINVAL: 400 };
+    const map = { ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EACCES: 403, EINVAL: 400, EFBIG: 413 };
     const code = map[e.code] || 500;
     if (code === 500) this.log('Error:', e.stack || e.message);
     if (!res.headersSent) { res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' }); }
@@ -80,10 +90,21 @@ class DriveServer {
 
   async _handle(req, res) {
     if (this.token) {
-      const auth = req.headers.authorization || '';
-      if (auth !== `Bearer ${this.token}`) { res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }); return res.end(); }
+      const host = req.headers.host?.toLowerCase();
+      if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) {
+        req.resume(); res.writeHead(421); return res.end();
+      }
+      const auth = Buffer.from(req.headers.authorization || '');
+      if (!this.auth.some((value) => value.length === auth.length && crypto.timingSafeEqual(value, auth))) {
+        req.resume();
+        res.writeHead(401, { 'WWW-Authenticate': ['Basic realm="Tele2Drive", charset="UTF-8"', 'Bearer'] });
+        return res.end();
+      }
     }
     const p = this._pathOf(req);
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('DAV', '1,2');
     res.setHeader('MS-Author-Via', 'DAV');
     switch (req.method) {
@@ -103,8 +124,18 @@ class DriveServer {
     }
   }
 
-  _readBody(req) {
-    return new Promise((resolve) => { const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', () => resolve(Buffer.concat(ch).toString('utf8'))); });
+  async _readBody(req) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > 1024 * 1024) {
+        req.resume();
+        throw Object.assign(new Error('WebDAV metadata exceeds 1 MiB'), { code: 'EFBIG' });
+      }
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString('utf8');
   }
 
   _propXml(node) {
@@ -227,7 +258,9 @@ class DriveServer {
   }
 
   async _put(req, res, p) {
-    if (p === '/') { res.writeHead(405); return res.end(); }
+    const noOverwrite = req.headers['if-none-match']?.trim() === '*';
+    if (noOverwrite && this.index.get(p)) { req.resume(); res.writeHead(412); return res.end(); }
+    if (p === '/') { req.resume(); res.writeHead(405); return res.end(); }
     let parent = this.index.get(parentOf(p));
     if (!parent || parent.type !== 'dir') {
       // Some clients (rclone in direct mode) can send the file before the folder's MKCOL lands.
@@ -235,9 +268,9 @@ class DriveServer {
       try { this.index.mkdirp(parentOf(p)); parent = this.index.get(parentOf(p)); } catch { parent = null; }
       if (parent && parent.type === 'dir') this.log('Created missing folder for upload:', parentOf(p));
     }
-    if (!parent || parent.type !== 'dir') { await this._readBody(req); res.writeHead(409); return res.end('Parent folder does not exist'); }
+    if (!parent || parent.type !== 'dir') { req.resume(); res.writeHead(409); return res.end('Parent folder does not exist'); }
     const existing = this.index.get(p);
-    if (existing && existing.type === 'dir') { await this._readBody(req); res.writeHead(405); return res.end(); }
+    if (existing && existing.type === 'dir') { req.resume(); res.writeHead(405); return res.end(); }
 
     // Envio direto: o que chega da unidade vai na hora para o Telegram, sem passar por arquivo no disco.
     // Arquivos acima de 1,9 GB viram várias mensagens (limite de 2 GB por arquivo do Telegram).
@@ -248,7 +281,7 @@ class DriveServer {
     const chave = this.ganchos.chaveCifra ? this.ganchos.chaveCifra() : null;
     const parts = [];
     const t = this._track('enviando', name, total || 0);
-    let ref = null, envio = null, noEnvio = 0, enviadoAntes = 0;
+    let ref = null, envio = null, noEnvio = 0, enviadoAntes = 0, old;
     try {
       ref = this.ganchos.canalPara ? await this.ganchos.canalPara(p) : null;
       const abrir = () => {
@@ -285,18 +318,17 @@ class DriveServer {
       if (envio && noEnvio > 0) await fechar();
       const recebido = parts.reduce((a, x) => a + x.size, 0);
       if (total !== null && recebido !== total) throw new Error(`Incomplete upload (${recebido} of ${total} bytes)`);
+      if (noOverwrite && this.index.get(p)) throw Object.assign(new Error('The destination already exists'), { code: 'EEXIST' });
+      old = this.index.putFile(p, { size: recebido, parts });
     } catch (e) {
       if (envio) envio.cancelar();
       // desfaz o que já subiu
-      if (parts.length) this.storage.deleteMessages(parts.map((x) => x.msgId), ref).catch(() => {});
-      this._untrack(t);
+      await this._deleteOrphans(parts);
       throw e;
-    }
-    this._untrack(t);
+    } finally { this._untrack(t); }
 
     // grava no índice e apaga a versão antiga (se ninguém mais usa)
     const size = parts.reduce((a, x) => a + x.size, 0);
-    const old = this.index.putFile(p, { size, parts });
     const seg = Math.max((Date.now() - t.started) / 1000, 0.1);
     this.log(`Sent to Telegram: ${p} (${(size / 1048576).toFixed(1)} MB in ${Math.round(seg)} s${chave ? ', encrypted' : ''})`);
     await this._deleteOrphans(old, this.carenciaApagar);

@@ -5,16 +5,16 @@
 
 const https = require('https');
 
-const REPO = 'dimzfrantic/Tele2Drive';
+const REPO = 'SupratimSircar05/Tele2Drive-Universal';
 const INTERVALO_MS = 60 * 60 * 1000;        // check at most once an hour
 const TIMEOUT_MS = 8000;
 const URL_PREFIXO = `https://github.com/${REPO}/releases/tag/`;
 const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
 
-// "v0.11.0" -> [0, 11, 0]; anything unparseable -> null
 function parseVersao(v) {
-  const m = String(v == null ? '' : v).trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)/);
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  const m = String(v ?? '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i);
+  if (!m) return null;
+  return { numbers: m.slice(1, 4).map(Number), prerelease: m[4] ? m[4].split('.') : [] };
 }
 
 // -1 when a < b, 0 when equal (or either side unparseable), 1 when a > b
@@ -23,9 +23,19 @@ function comparar(a, b) {
   const pb = parseVersao(b);
   if (!pa || !pb) return 0;
   for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+    if (pa.numbers[i] !== pb.numbers[i]) return pa.numbers[i] < pb.numbers[i] ? -1 : 1;
   }
-  return 0;
+  const x = pa.prerelease, y = pb.prerelease;
+  if (x.length === 0 || y.length === 0) return Math.sign(y.length - x.length);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue;
+    const xn = /^\d+$/.test(x[i]), yn = /^\d+$/.test(y[i]);
+    if (xn && yn && Number(x[i]) === Number(y[i])) continue;
+    if (xn && yn) return Number(x[i]) < Number(y[i]) ? -1 : 1;
+    if (xn !== yn) return xn ? -1 : 1;
+    return x[i] < y[i] ? -1 : 1;
+  }
+  return Math.sign(x.length - y.length);
 }
 
 // The cache is only good while it is younger than the interval.
@@ -43,52 +53,48 @@ function avaliar({ atual, cache, ignorada }) {
   if (ignorada && comparar(ignorada, cache.tag) >= 0) return null;
   return {
     versao: String(cache.tag).replace(/^v/i, ''),
-    url: cache.url || URL_PREFIXO + cache.tag,
+    url: URL_PREFIXO + cache.tag,
   };
 }
 
-// GET a JSON document. Follows one redirect (api.github.com does not need it today, but a
-// self-hosted mirror might), fails on any non-200 and on timeouts.
 function httpJson(url, { timeout = TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const pedido = (alvo, saltos) => {
-      const req = https.get(alvo, {
-        headers: {
-          'User-Agent': 'Tele2Drive-update-check',
-          Accept: 'application/vnd.github+json',
-        },
-        timeout,
-      }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && saltos > 0) {
-          res.resume();
-          return pedido(res.headers.location, saltos - 1);
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          return reject(new Error(`HTTP ${res.statusCode}`));
-        }
-        let corpo = '';
-        res.setEncoding('utf8');
-        res.on('data', (c) => { corpo += c; if (corpo.length > 512 * 1024) req.destroy(new Error('response too large')); });
-        res.on('end', () => {
-          try { resolve(JSON.parse(corpo)); } catch (e) { reject(new Error('invalid JSON')); }
-        });
+    const req = https.get(url, {
+      headers: {
+        'User-Agent': 'Tele2Drive-Universal-update-check',
+        Accept: 'application/vnd.github+json',
+      },
+      timeout,
+    }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        const error = new Error(`GitHub returned HTTP ${res.statusCode}.`);
+        error.statusCode = res.statusCode;
+        return reject(error);
+      }
+      let corpo = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { corpo += c; if (corpo.length > 512 * 1024) req.destroy(new Error('response too large')); });
+      res.on('end', () => {
+        try { resolve(JSON.parse(corpo)); } catch (e) { reject(new Error('invalid JSON')); }
       });
-      req.on('timeout', () => req.destroy(new Error('timeout')));
-      req.on('error', reject);
-    };
-    pedido(url, 1);
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
   });
 }
 
 // Newest published, non-prerelease release. Returns { tag, url } or throws.
 async function buscarRelease({ fetchJson } = {}) {
   const pegar = fetchJson || httpJson;
-  const j = await pegar(API_URL);
+  let j;
+  try { j = await pegar(API_URL); }
+  catch (error) { if (error.statusCode === 404) return null; throw error; }
   if (!j || typeof j !== 'object') throw new Error('empty response');
   if (j.draft || j.prerelease) throw new Error('latest release is a draft or prerelease');
   if (!parseVersao(j.tag_name)) throw new Error(`unexpected tag: ${j.tag_name}`);
-  return { tag: String(j.tag_name), url: j.html_url || URL_PREFIXO + j.tag_name };
+  const tag = String(j.tag_name).trim();
+  return { tag, url: URL_PREFIXO + tag };
 }
 
 module.exports = {

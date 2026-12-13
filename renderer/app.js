@@ -1,4 +1,4 @@
-// Tele2Drive interface (no Node: only window.api via preload)
+// Desktop renderer. The preload bridge exposes only the IPC it needs.
 const $ = (id) => document.getElementById(id);
 const api = window.api;
 let estado = null;
@@ -6,6 +6,8 @@ let telaAtual = 'unidade';
 let aba = 'qr';
 let qrPedido = false;
 let editandoChave = false;   // public build: user asked to change the key from the login screen
+let mountFolderDraft;
+let mounting = false;
 
 const fmt = (b) => {
   if (!b) return '0 B';
@@ -80,35 +82,53 @@ function render(s) {
     renderSync(s.sync);
   }
 
-  // drive panel
+  const windows = s.platform === 'win32';
   const m = s.mounted;
+  if (!logado) mountFolderDraft = undefined;
+  const hasMountTools = s.rclone && (!windows || s.winfsp);
+  const mountFolder = m?.path || mountFolderDraft || s.mountPath;
   $('disco').classList.toggle('montado', !!m);
-  $('discoTitulo').textContent = m ? `Tele2Drive (${m.letter}:)` : 'Tele2Drive';
-  $('discoSub').textContent = m ? 'Mounted — open it in File Explorer like a normal drive' : (logado ? 'Ready to mount' : 'Disconnected');
-  $('discoUso').textContent = `${fmt(s.stats.bytes)} used · unlimited space`;
+  $('discoTitulo').textContent = m?.letter ? `Drive ${m.letter}:` : 'Drive';
+  $('discoSub').textContent = m ? 'Mounted' : mounting ? 'Mounting…' : hasMountTools ? 'Ready to mount' : 'Mount tools required';
+  $('pastaMontagem').textContent = mountFolder || '';
+  $('pastaMontagem').classList.toggle('oculto', windows || !mountFolder);
+  $('driveLetter').classList.toggle('oculto', !windows);
+  $('btPastaMontagem').classList.toggle('oculto', windows || !!m);
+  $('btPastaMontagem').disabled = mounting;
+  $('dicaMontagem').textContent = windows ? '' : 'Choose an empty local folder. The drive appears there while mounted.';
+  $('dicaMontagem').classList.toggle('oculto', windows || !!m);
   $('btMontar').classList.toggle('oculto', !!m);
   $('btAbrir').classList.toggle('oculto', !m);
   $('btDesmontar').classList.toggle('oculto', !m);
-  $('letra').disabled = !!m;
+  $('letra').disabled = !!m || mounting;
   const sel = $('letra');
-  const letras = [...new Set([...(m ? [m.letter] : []), ...s.freeLetters])].sort();
+  const letras = [...new Set([m?.letter, ...(s.freeLetters || [])].filter((letter) => /^[A-Z]$/.test(letter)))].sort();
   const atual = m ? m.letter : (sel.value || s.letter);
   if (sel.dataset.l !== letras.join()) {
-    sel.innerHTML = letras.map((L) => `<option value="${L}">${L}:</option>`).join('');
+    sel.replaceChildren(...letras.map((letter) => new Option(`${letter}:`, letter)));
     sel.dataset.l = letras.join();
   }
   sel.value = letras.includes(atual) ? atual : (letras.includes(s.letter) ? s.letter : letras[letras.length - 1] || '');
+  $('btMontar').disabled = mounting || !hasMountTools || (windows ? !sel.value : !mountFolder);
   $('nArq').textContent = s.stats.files.toLocaleString('en-US');
   $('nPastas').textContent = s.stats.dirs.toLocaleString('en-US');
   $('nUso').textContent = fmt(s.stats.bytes);
-  $('nModo').textContent = m ? (m.mode === 'rclone' ? 'Full' : 'Native') : '—';
-  $('avisoWinfsp').classList.toggle('oculto', s.winfsp);
+  $('mountDependencies').classList.toggle('oculto', !!m || (windows && hasMountTools));
+  if (!hasMountTools && s.platform && $('mountDependencies').dataset.missingTools !== 'true') $('mountDependencies').open = true;
+  $('mountDependencies').dataset.missingTools = String(!hasMountTools);
+  $('mountRcloneDependency').classList.toggle('oculto', s.rclone);
+  $('winMountDependency').classList.toggle('oculto', !windows || s.winfsp);
+  $('macMountDependency').classList.toggle('oculto', s.platform !== 'darwin');
+  $('linuxMountDependency').classList.toggle('oculto', s.platform !== 'linux');
+  $('webDavCard').classList.toggle('oculto', !s.webdav);
+  $('webDavUrl').textContent = s.webdav?.url || '';
+  $('opcoesMiniaturas').classList.toggle('oculto', !windows);
   if (s.channel) $('nomeCanal').textContent = s.channel.title;
   const mi = s.miniaturas;
   $('infoMiniaturas').textContent = !mi || !mi.ligado ? 'Off.' : !s.mounted ? 'Starts when the drive is mounted.'
     : mi.total ? `${mi.feitos.toLocaleString('en-US')} of ${mi.total.toLocaleString('en-US')} ready${mi.rodando ? ' — preparing...' : mi.feitos >= mi.total ? ' ✓' : ''}` : (mi.ativo ? 'Starting...' : '');
   $('infoPrevias').textContent = s.previas ? `In use: ${fmt(s.previas.bytes)} of ${fmt(s.previas.limite)} (${s.previas.arquivos.toLocaleString('en-US')} previews)` : (s.cachePreviasMB === 0 ? 'Off: nothing is stored on disk.' : '');
-  $('infoPastaCache').textContent = s.pastaCache || '';
+  if (pastaCacheEscolhida === undefined) $('infoPastaCache').textContent = s.pastaCache || '';
   renderCifra(s.cifra);
   renderChave(s.apiKey);
 
@@ -117,13 +137,15 @@ function render(s) {
   else {
     at.innerHTML = '';
     for (const a of s.activity) {
-      const pct = a.total ? Math.min(100, (a.done / a.total) * 100) : 0;
       const el = document.createElement('div');
       el.className = 'item';
-      el.innerHTML = `<span class="tipo"></span><span class="nome"></span><span></span><div class="barra"><i style="width:${pct.toFixed(1)}%"></i></div>`;
-      el.children[0].textContent = a.type;
+      el.innerHTML = '<span class="tipo"></span><span class="nome"></span><span></span><progress></progress>';
+      el.children[0].textContent = { enviando: 'Uploading', recebendo: 'Receiving', baixando: 'Downloading' }[a.type] || a.type;
       el.children[1].textContent = a.name;
       el.children[2].textContent = a.total ? `${fmt(a.done)} / ${fmt(a.total)}` : fmt(a.done);
+      const progress = el.querySelector('progress');
+      progress.setAttribute('aria-label', `${el.children[0].textContent} ${a.name}`);
+      if (a.total) { progress.max = a.total; progress.value = Math.min(a.done, a.total); }
       at.appendChild(el);
     }
   }
@@ -167,25 +189,40 @@ $('btCodigo').onclick = async () => {
 $('btVoltarTel').onclick = () => { aba = 'tel'; render({ ...estado, status: 'desconectado' }); };
 $('btEntrar').onclick = async () => {
   const r = await chamar($('btEntrar'), 'entrar', $('cod').value);
-  if (r && !r.needPassword) toast('Signed in! Mounting the drive...');
+  if (r && !r.needPassword) toast('Signed in to Telegram.');
   if (r && r.needPassword) setTimeout(() => $('senha').focus(), 50);
 };
 $('btSenha').onclick = async () => {
   const r = await chamar($('btSenha'), 'senha', $('senha').value);
   $('senha').value = '';
-  if (r) toast('Signed in! Mounting the drive...');
+  if (r) toast('Signed in to Telegram.');
 };
 for (const [inp, bt] of [['tel', 'btCodigo'], ['cod', 'btEntrar'], ['senha', 'btSenha']]) {
   $(inp).addEventListener('keydown', (e) => { if (e.key === 'Enter') $(bt).click(); });
 }
 
 $('btMontar').onclick = async () => {
-  toast('Mounting the drive...');
-  if (await chamar($('btMontar'), 'montar', $('letra').value)) toast('Drive mounted! Open File Explorer.');
+  if (mounting) return;
+  const target = estado.platform === 'win32' ? $('letra').value : (mountFolderDraft || estado.mountPath);
+  mounting = true;
+  render(estado);
+  try {
+    const mounted = await chamar($('btMontar'), 'montar', target);
+    if (mounted) { mountFolderDraft = undefined; render(mounted); toast('Drive mounted.'); }
+  } finally { mounting = false; render(estado); }
 };
-$('btAbrir').onclick = () => api.abrirUnidade();
+$('btPastaMontagem').onclick = async () => {
+  const folder = await chamar($('btPastaMontagem'), 'escolherMontagem');
+  if (folder) { mountFolderDraft = folder; render(estado); }
+};
+$('btCopiarWebDavUrl').onclick = async () => {
+  if (await chamar($('btCopiarWebDavUrl'), 'copiarWebDav', 'url')) toast('WebDAV address copied.');
+};
+$('btCopiarWebDavPassword').onclick = async () => {
+  if (await chamar($('btCopiarWebDavPassword'), 'copiarWebDav', 'password')) toast('WebDAV password copied.');
+};
+$('btAbrir').onclick = () => chamar($('btAbrir'), 'abrirUnidade');
 $('btOutraConta').onclick = () => { qrPedido = false; api.pararReconexao(); };
-$('btWinfsp').onclick = async () => { toast('Installing WinFsp... confirm the Windows prompt.'); if (await chamar($('btWinfsp'), 'instalarWinfsp')) toast('WinFsp installed! The drive now accepts files of any size.'); };
 $('btDesmontar').onclick = () => chamar($('btDesmontar'), 'desmontar');
 $('letra').addEventListener('focus', () => api.letras());
 
@@ -198,6 +235,7 @@ async function carregarOpcoes() {
   if (!o) return;
   $('optAutoMount').checked = o.autoMount;
   $('optAutoStart').checked = o.autoStart;
+  $('optAutoStartRow').classList.toggle('oculto', !o.autoStartAvailable);
   $('optCache').value = o.cacheSizeGB;
   $('optMiniaturas').checked = o.miniaturas;
   document.querySelectorAll('input[name=modoEnvio]').forEach((r) => { r.checked = r.value === o.modoEnvio; });
@@ -219,7 +257,7 @@ $('btSalvarOpc').onclick = async () => {
   const r = await chamar($('btSalvarOpc'), 'salvarOpcoes', o);
   if (!r) return;
   pastaCacheEscolhida = undefined;
-  toast(r.remontar === 'feito' ? 'Options saved. The drive was remounted with the new mode.' : r.remontar === 'depois' ? 'Options saved. The new mode applies when the uploads finish and the drive is mounted again.' : 'Options saved.');
+  toast(r.remontar === 'feito' ? 'Options saved. The drive was remounted.' : r.remontar === 'depois' ? 'Options saved. Wait for uploads to finish before remounting to apply the new options.' : 'Options saved.');
   carregarOpcoes();
 };
 
@@ -430,11 +468,9 @@ api.aoMudarEstado(render);
 chamar(null, 'estado').then((s) => s && render(s));
 
 // --- newer version banner --------------------------------------------------------------------
-// The main process asks GitHub at most once a day and answers with { disponivel, versao, url }.
-// Nothing is downloaded automatically: the user gets a link to the release page.
 function mostrarAtualizacao(r) {
   const caixa = $('avisoAtualizacao');
-  if (!caixa || !r || !r.disponivel) return;
+  if (!r?.disponivel) { caixa.classList.add('oculto'); return; }
   caixa.dataset.versao = r.versao;
   $('txtAtualizacao').textContent = `Version ${r.versao} is available — you have ${r.atual}.`;
   caixa.classList.remove('oculto');
@@ -443,7 +479,7 @@ async function checarAtualizacao(forcar = false, botao = null) {
   const r = await chamar(botao, 'verificarAtualizacao', forcar);
   if (!r) return;
   mostrarAtualizacao(r);
-  if (forcar && !r.disponivel) toast(`You are on the latest version (v${r.atual}).`);
+  if (forcar && !r.disponivel) toast(r.semRelease ? 'No stable release is published yet.' : `No newer stable release than v${r.atual}.`);
 }
 $('btChecarAtualizacao').onclick = () => checarAtualizacao(true, $('btChecarAtualizacao'));
 $('btBaixarAtualizacao').onclick = () => chamar($('btBaixarAtualizacao'), 'abrirAtualizacao');

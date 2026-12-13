@@ -3,10 +3,11 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
 const { IndexStore } = require('./index-store');
 const { TelegramStorage } = require('./telegram');
 const { DriveServer } = require('./webdav');
-const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo } = require('./mount');
+const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo, contains } = require('./mount');
 const { lerChaveEmbutida } = require('./chave-api');
 const QRCode = require('qrcode');
 const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal } = require('./sync');
@@ -22,7 +23,17 @@ function normalizaTelefone(p) {
   return '+' + d;
 }
 
-const comTempo = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), ms))]);
+async function comTempo(promise, ms) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timed out')), ms);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+const WINDOWS = process.platform === 'win32';
+const DEFAULT_MOUNT_PATH = path.join(os.homedir(), 'Tele2Drive Universal');
 
 class Engine {
   /**
@@ -32,7 +43,7 @@ class Engine {
    * @param {(cfg:object)=>void} o.saveConfig  persiste config (segredos já cifrados pelo main)
    * @param {object} o.config   config atual {apiId, apiHash, session, channel, letter, cacheSizeGB, lastBackupMsgId}
    */
-  constructor({ dataDir, rclonePath, config, saveConfig, log, onState }) {
+  constructor({ dataDir, rclonePath, config, saveConfig, log, onState, backgroundTimers = true }) {
     this.dataDir = dataDir;
     this.config = config || {};
     this.saveConfig = saveConfig || (() => {});
@@ -44,17 +55,22 @@ class Engine {
       this._emit();
     };
     this.onState = onState || (() => {});
+    this.backgroundTimers = backgroundTimers;
     this.tg = null;
     this.index = new IndexStore(path.join(dataDir, 'indice.json'));
     this.server = null;
-    this.mounter = new Mounter({ rclonePath, cacheDir: path.join(this._pastaCache(), 'cache'), log: this.log });
-    this.mounter.onUnexpectedExit = () => { this.miniaturas.parar(); this.log('The drive was unmounted unexpectedly.'); this._emit(); };
+    this.mounter = new Mounter({ rclonePath, dataDir, cacheDir: path.join(this._pastaCache(), 'cache'), log: this.log });
+    this.mounter.onUnexpectedExit = () => {
+      this.miniaturas.parar();
+      if (this.status === 'montado') this.status = 'conectado';
+      this.log('The drive was unmounted unexpectedly.');
+    };
     this.miniaturas = new Miniaturas({ dir: dataDir, index: this.index, letra: () => (this.mounter.mode === 'rclone' ? this.mounter.letter : null), log: this.log, onChange: () => this._emit() });
     this.user = null;
     // reconectando | desconectado | aguardando-qr | aguardando-codigo | aguardando-senha | conectado | montado
     this.status = this.config.session && this._api() ? 'reconectando' : 'desconectado';
     this._backupTimer = null;
-    this._backingUp = false;
+    this._backingUp = null;
     this.index.onChange = () => { this._scheduleBackup(); this._emit(); };
     this.pastas = new Pastas(this);
   }
@@ -78,7 +94,10 @@ class Engine {
       phone: this._phone || '',
       qr: this.qr,
       channel: this.config.channel ? { title: this.config.channel.title } : null,
-      mounted: this.mounter.letter ? { letter: this.mounter.letter, mode: this.mounter.mode } : null,
+      platform: process.platform,
+      mounted: this.mounter.mounted,
+      mountPath: WINDOWS ? null : this.config.mountPath || DEFAULT_MOUNT_PATH,
+      webdav: this.server?.port ? { url: `http://127.0.0.1:${this.server.port}/` } : null,
       letter: this.config.letter || 'T',
       cacheSizeGB: this.config.cacheSizeGB || 10,
       modoEnvio: this.config.modoEnvio === 'cache' ? 'cache' : 'direto',
@@ -94,7 +113,7 @@ class Engine {
       dataDir: this.dataDir,
       sync: this._syncInfo(),
       previas: this.tg && this.tg.previas ? this.tg.previas.info() : null,
-      miniaturas: { ...this.miniaturas.info(), ligado: this.config.miniaturas !== false },
+      miniaturas: { ...this.miniaturas.info(), available: WINDOWS, ligado: WINDOWS && this.config.miniaturas !== false },
     };
   }
 
@@ -280,7 +299,7 @@ class Engine {
    * Ao abrir o app: entra com o login salvo. Sem internet (PC acabou de ligar), tenta de novo sozinho
    * até conseguir. Só pede login de novo se o Telegram disser que a sessão foi encerrada.
    */
-  async resume() {
+  async resume({ retry = true } = {}) {
     if (!this._api() || !this.config.session) { this.log(`No saved login (key: ${this._api() ? 'ok' : 'missing'}, session: ${this.config.session ? 'ok' : 'empty'}). Showing login.`); this.status = 'desconectado'; this._emit(); return false; }
     this.log('Signing in with the saved login...');
     this.status = 'reconectando';
@@ -301,11 +320,20 @@ class Engine {
         return true;
       } catch (e) {
         if (this.status !== 'reconectando') return false;
+        if (!retry) {
+          this.status = 'desconectado';
+          this._emit();
+          throw new Error(`Could not connect to Telegram: ${e.errorMessage || e.message}`, { cause: e });
+        }
         const seg = Math.min(5 * (t + 1), 30);
         this._semRede = true;
         this.log(`No connection to Telegram (${e.errorMessage || e.message}). Retrying in ${seg}s...`);
         this._emit();
-        await new Promise((res) => { this._acordar = res; setTimeout(res, seg * 1000); });
+        await new Promise((resolve) => {
+          const wake = () => { clearTimeout(timer); this._acordar = null; resolve(); };
+          const timer = setTimeout(wake, seg * 1000);
+          this._acordar = wake;
+        });
       } finally { this._semRede = this.status === 'reconectando' && this._semRede; }
     }
     return false;
@@ -359,9 +387,10 @@ class Engine {
     await this._loadIndex(ch.created);
     this._carregarChave();
     if (this.index.meta.cifra && !this.tg.chave) this.log('This account has encrypted files: enter the password in Options > Encryption to open them on this computer.');
+    await this.startServer();
     this.status = 'conectado';
-    await this._startServer();
-    this._iniciarTimers();
+    this._parando = false;
+    if (this.backgroundTimers) this._iniciarTimers();
     this._emit();
     if (this.onLoggedIn) this.onLoggedIn();
   }
@@ -580,36 +609,54 @@ class Engine {
 
   _pararTimers() {
     this._parando = true;
+    this.pastas.pararTimer();
     clearInterval(this._tBusca); clearInterval(this._tSync); clearTimeout(this._tSync1); clearInterval(this._tPastas); clearTimeout(this._tPastas1);
   }
 
-  async _startServer() {
-    if (this.server) return;
-    this.token = crypto.randomBytes(24).toString('hex');
+  async startServer() {
+    if (this.server?.port) return this.webdavConnection();
+    if (this._startingServer) return this._startingServer;
+    if (!this.tg?.peer) throw new Error('Sign in to Telegram first.');
+    const token = crypto.randomBytes(24).toString('hex');
     const pa = this.pastas;
-    this.server = new DriveServer({
-      index: this.index, storage: this.tg, token: this.token, log: this.log, onActivity: () => this._emit(),
+    const server = new DriveServer({
+      index: this.index, storage: this.tg, token, log: this.log, onActivity: () => this._emit(),
       ganchos: { chaveCifra: () => (this.config.cifrar && this.tg && this.tg.chave) || null, podeAbrirCifrado: () => !!(this.tg && this.tg.chave), canalPara: (p) => pa.canalPara(p), aoCriarPasta: (p) => pa.aoCriarPasta(p), aoMover: (a, b, c) => pa.aoMover(a, b, c), antesDeApagar: (p) => pa.antesDeApagar(p), aoListar: (arqs) => { if (this.tg) this.tg.preaquecer(arqs); this.miniaturas.priorizar(arqs); } },
     });
-    await this.server.listen(0);
-    this.log('Local server ready on port', this.server.port);
+    this._startingServer = server.listen(0).then(() => {
+      this.server = server;
+      this.token = token;
+      this.log('Local WebDAV ready on port', server.port);
+      return this.webdavConnection();
+    }).finally(() => { this._startingServer = null; });
+    return this._startingServer;
   }
 
-  async mount(letter) {
-    if (!this.server) throw new Error('Sign in to Telegram first.');
-    if (this.mounter.letter) return this.state();
-    if (letter) { this.config.letter = letter; this.saveConfig(this.config); }
-    else {
-      // automático: usa a letra salva (padrão T) ou a primeira livre a partir do fim
+  webdavConnection() {
+    if (!this.server?.port || !this.token) throw new Error('The local WebDAV server is not running. Sign in to Telegram first.');
+    return { url: `http://127.0.0.1:${this.server.port}/`, username: 'tele2drive', password: this.token };
+  }
+
+  async mount(target) {
+    if (this.mounter.mounted) return this.state();
+    const connection = this.webdavConnection();
+    let letter = WINDOWS ? (target || this.config.letter || 'T') : null;
+    if (WINDOWS && !target) {
       const livres = await freeLetters();
-      const pref = this.config.letter || 'T';
-      if (!livres.includes(pref) && livres.length) { this.config.letter = livres.includes('T') ? 'T' : livres[livres.length - 1]; this.saveConfig(this.config); }
+      if (!livres.includes(letter) && livres.length) letter = livres.includes('T') ? 'T' : livres.at(-1);
     }
-    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'Tele2Drive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache' });
+    const r = await this.mounter.mount({
+      letter, mountPath: WINDOWS ? null : target || this.config.mountPath || DEFAULT_MOUNT_PATH,
+      port: this.server.port, token: connection.password, label: 'Tele2Drive Universal',
+      cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache',
+    });
+    if (WINDOWS) this.config.letter = r.letter;
+    else this.config.mountPath = r.path;
     this.status = 'montado';
-    if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
+    if (WINDOWS && this.config.miniaturas !== false) this.miniaturas.iniciar();
     this._limparDisco(r.mode === 'rclone' && this.config.modoEnvio === 'cache');
-    this.log(`Drive ${r.letter}: mounted (${r.mode === 'rclone' ? 'full mode' : 'native mode'}).`);
+    this.log(`Drive mounted at ${r.path}.`);
+    try { this.saveConfig(this.config); } catch (e) { this.log('Could not save the mount preference:', e.message); }
     this._emit();
     return this.state();
   }
@@ -653,7 +700,7 @@ class Engine {
     this.config.miniaturas = !!ligado;
     this.saveConfig(this.config);
     if (!ligado) this.miniaturas.parar();
-    else if (this.mounter.mode === 'rclone') this.miniaturas.iniciar(2000);
+    else if (WINDOWS && this.mounter.mode === 'rclone') this.miniaturas.iniciar(2000);
     this._emit();
   }
 
@@ -677,6 +724,10 @@ class Engine {
     if (pastaCache !== undefined) {
       const nova = pastaCache ? String(pastaCache) : '';
       if ((this.config.pastaCache || '') !== nova) {
+        if (nova && !path.isAbsolute(nova)) throw new Error('Choose an absolute cache directory path.');
+        if (nova && this.mounter.path && contains(this.mounter.path, path.resolve(nova))) {
+          throw new Error('Choose a cache folder outside the mounted drive.');
+        }
         if (nova) fs.mkdirSync(nova, { recursive: true });
         this.config.pastaCache = nova || undefined;
         this.mounter.cacheDir = path.join(this._pastaCache(), 'cache');
@@ -702,18 +753,22 @@ class Engine {
       }
     }
     this._emit();
-    return remontar && !!this.mounter.letter;
+    return remontar && !!this.mounter.mounted;
   }
 
   _scheduleBackup() {
     clearTimeout(this._backupTimer);
     this._backupTimer = setTimeout(() => this.backupNow().catch((e) => this.log('Index backup failed:', e.message)), 30000);
+    this._backupTimer.unref();
   }
 
   backupNow() {
-    if (!this.tg || !this.tg.peer || this._backingUp) return Promise.resolve();
-    this._backingUp = true;
-    return this._serial(async () => {
+    if (!this.tg?.peer) return Promise.resolve();
+    if (this._backingUp) return this._backingUp;
+    this._backingUp = this._serial(async () => {
+      if (!this.backgroundTimers && this.pastas.pendentes.size) {
+        await this.pastas.processarPendentes().catch((e) => this.log('Folder channel sync failed:', e.errorMessage || e.message));
+      }
       // antes de salvar, junta o que outro computador tenha mudado (para não apagar o trabalho dele)
       try {
         const remoto = await this.tg.findLatestIndex(this.config.lastBackupMsgId);
@@ -722,13 +777,15 @@ class Engine {
       const old = this.config.lastBackupMsgId;
       const json = this.index.toJSON();
       const id = await this.tg.backupIndex(json);
-      clearTimeout(this._backupTimer); this._backupTimer = null;
+      if (json.rev === this.index.rev) { clearTimeout(this._backupTimer); this._backupTimer = null; }
+      else this._scheduleBackup();
       this.config.lastBackupMsgId = id;
       this.saveConfig(this.config);
       this._gravarBase(json);
       if (old && old !== id) await this.tg.deleteMessages([old]).catch(() => {});
       this.log('Index saved to Telegram (rev', this.index.rev + ').');
-    }).finally(() => { this._backingUp = false; });
+    }).finally(() => { this._backingUp = null; });
+    return this._backingUp;
   }
 
   async logout() {
@@ -746,11 +803,20 @@ class Engine {
 
   async shutdown() {
     this._pararTimers();
+    this.pararReconexao();
+    this.cancelQr();
     this.miniaturas.parar();
     await this.mounter.unmount().catch(() => {});
-    if (this.index.rev && this._backupTimer) { clearTimeout(this._backupTimer); this._backupTimer = null; await this.backupNow().catch(() => {}); }
+    if (this._startingServer) await this._startingServer.catch(() => {});
+    if (this.server) await this.server.close();
+    if (this._backingUp) await this._backingUp.catch(() => {});
+    if (this.index.rev && this._backupTimer) {
+      clearTimeout(this._backupTimer); this._backupTimer = null;
+      await this.backupNow().catch(() => {});
+    }
+    this.server = null;
+    this.token = null;
     try { this.index.saveNow(); } catch {}
-    if (this.server) { await this.server.close(); this.server = null; }
     if (this.status === 'montado') this.status = 'conectado';
   }
 }

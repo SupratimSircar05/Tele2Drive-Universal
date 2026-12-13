@@ -1,0 +1,23 @@
+Tele2Drive Universal brings the Telegram-backed drive to Windows, macOS, and Linux. This is the first Universal beta.
+
+## Download
+
+Choose the files for your operating system and architecture. **x64** is for Intel and AMD 64-bit systems. **arm64** is for Apple silicon and other 64-bit ARM systems.
+
+| Platform | Desktop app | Standalone CLI |
+| --- | --- | --- |
+| Windows | EXE installer or portable ZIP | CLI ZIP |
+| macOS | DMG | CLI tar.gz |
+| Linux | AppImage or GUI tar.gz | CLI tar.gz |
+
+Extract the whole CLI archive and keep its `backend` directory next to the executable. Check the download against `SHA256SUMS`. The desktop beta uses unsigned Windows and Linux packages and ad-hoc signed macOS packages.
+
+## Get started
+
+- Create your own Telegram API credentials at [my.telegram.org](https://my.telegram.org). Sign in through the app or use `cli-anything-tele2drive auth configure YOUR_API_ID` followed by `cli-anything-tele2drive auth login`.
+- For a native mount, install rclone and the platform's filesystem driver. Use WinFsp on Windows, macFUSE on macOS, or FUSE on Linux. The CLI and local WebDAV also work independently of those drivers.
+- The existing Tele2Drive channel and index format are preserved. The desktop and CLI keep separate local login profiles.
+
+[Installation guide](https://github.com/SupratimSircar05/Tele2Drive-Universal#install) · [CLI reference](https://github.com/SupratimSircar05/Tele2Drive-Universal/tree/main/agent-harness/cli_anything/tele2drive#tele2drive-universal-cli)
+
+Created by [Xerife Tech](https://github.com/XerifeTech-code/xerife-teledisco), with the English fork by [dimzfrantic](https://github.com/dimzfrantic/Tele2Drive). The Universal port is maintained by [Supratim Sircar](https://github.com/SupratimSircar05).

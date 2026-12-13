@@ -35,7 +35,9 @@ const checks = {
   // the update banner may only ever open this project's own release page
   'update link restricted': /url\.startsWith\(`https:\/\/github\.com\/\$\{atualizacao\.REPO\}\/releases\//.test(main),
   'no youtube link': !/youtube|YT_URL|abrirLink/i.test(main + js + html),
-  'footer credit': /Modified by <b>dimzfrantic<\/b> · Based on Xerife TeleDisco/.test(html),
+  'footer credit': /Created by <b>Xerife Tech<\/b> · English fork by <b>dimzfrantic<\/b>/.test(html),
+  'preload and main mount wiring': ['escolherMontagem', 'copiarWebDav', 'abrirUnidade', 'montar', 'desmontar']
+    .every((name) => main.includes(`ipcMain.handle('${name}'`) && preload.includes(`call('${name}')`)),
 };
 let bad = 0;
 for (const [k, v] of Object.entries(checks)) { console.log((v ? 'ok   ' : 'FAIL ') + k); if (!v) bad++; }

@@ -12,13 +12,14 @@ function ok(nome, cond) {
 }
 
 // --- parseVersao -----------------------------------------------------------------------------
-assert.deepStrictEqual(A.parseVersao('0.11.0'), [0, 11, 0]);
-assert.deepStrictEqual(A.parseVersao('v0.11.0'), [0, 11, 0]);
-assert.deepStrictEqual(A.parseVersao('1.2.3-beta.4'), [1, 2, 3]);
+assert.deepStrictEqual(A.parseVersao('0.11.0'), { numbers: [0, 11, 0], prerelease: [] });
+assert.deepStrictEqual(A.parseVersao('v0.11.0'), { numbers: [0, 11, 0], prerelease: [] });
+assert.deepStrictEqual(A.parseVersao('1.2.3-beta.4'), { numbers: [1, 2, 3], prerelease: ['beta', '4'] });
 assert.strictEqual(A.parseVersao('nightly'), null);
 assert.strictEqual(A.parseVersao(''), null);
 assert.strictEqual(A.parseVersao(null), null);
-ok('parseVersao: "v0.11.0" -> [0,11,0], "1.2.3-beta.4" -> [1,2,3], "nightly" -> null', true);
+assert.strictEqual(A.parseVersao('1.0.0junk'), null);
+ok('parseVersao: stable, beta, malformed tags', true);
 
 // --- comparar --------------------------------------------------------------------------------
 assert.strictEqual(A.comparar('0.10.0', '0.10.0'), 0);
@@ -28,7 +29,10 @@ assert.strictEqual(A.comparar('v0.9.9', 'v0.10.0'), -1, 'numeric, not lexicograp
 assert.strictEqual(A.comparar('0.10.0', '0.10.1'), -1);
 assert.strictEqual(A.comparar('1.0.0', '0.99.99'), 1);
 assert.strictEqual(A.comparar('garbage', '0.10.0'), 0, 'unparseable compares as equal');
-ok('comparar: numeric ordering, v prefix ignored, unparseable is neutral', true);
+assert.strictEqual(A.comparar('1.0.0-beta.1', '1.0.0'), -1);
+assert.strictEqual(A.comparar('1.0.0-beta.2', '1.0.0-beta.12'), -1);
+assert.strictEqual(A.comparar('v1.0.0+local', '1.0.0'), 0);
+ok('comparar: numeric ordering, stable and beta versions, v prefix, build metadata', true);
 
 // --- precisaChecar ---------------------------------------------------------------------------
 const agora = 1_700_000_000_000;
@@ -42,10 +46,10 @@ assert.strictEqual(A.precisaChecar({ checadoEm: agora - 1000 }, agora, 500), tru
 ok('precisaChecar: no cache -> check, fresh -> skip, 1h -> check again', true);
 
 // --- avaliar ---------------------------------------------------------------------------------
-const cache = { tag: 'v0.11.0', url: 'https://github.com/dimzfrantic/Tele2Drive/releases/tag/v0.11.0' };
+const cache = { tag: 'v0.11.0', url: 'https://ignored.example/release' };
 assert.deepStrictEqual(
   A.avaliar({ atual: '0.10.0', cache }),
-  { versao: '0.11.0', url: cache.url },
+  { versao: '0.11.0', url: A.URL_PREFIXO + cache.tag },
   'newer release is offered',
 );
 assert.strictEqual(A.avaliar({ atual: '0.11.0', cache }), null, 'same version: nothing to show');
@@ -63,7 +67,9 @@ ok('avaliar: offers only newer versions, honours "skip this version", rebuilds a
 // --- buscarRelease (injected fetch) -----------------------------------------------------------
 (async () => {
   const r = await A.buscarRelease({ fetchJson: async () => ({ tag_name: 'v0.11.0', html_url: 'https://x/y' }) });
-  assert.deepStrictEqual(r, { tag: 'v0.11.0', url: 'https://x/y' });
+  assert.deepStrictEqual(r, { tag: 'v0.11.0', url: A.URL_PREFIXO + 'v0.11.0' });
+  assert.strictEqual(A.REPO, 'SupratimSircar05/Tele2Drive-Universal');
+  assert.strictEqual(await A.buscarRelease({ fetchJson: async () => { throw Object.assign(new Error(), { statusCode: 404 }); } }), null);
 
   const semUrl = await A.buscarRelease({ fetchJson: async () => ({ tag_name: 'v0.11.0' }) });
   assert.strictEqual(semUrl.url, A.URL_PREFIXO + 'v0.11.0', 'falls back to the release tag url');

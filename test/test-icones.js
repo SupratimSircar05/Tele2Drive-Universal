@@ -10,7 +10,25 @@ const { Miniaturas } = require('../src/miniaturas');
 const MB = 1024 * 1024;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tdicones-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
+
+function peFixture(resourceOffset, resourceBytes) {
+  const header = Buffer.alloc(512);
+  const pe = 0x80, opt = pe + 24, optSize = 0xf0, section = opt + optSize;
+  header.writeUInt16LE(0x5a4d, 0);
+  header.writeUInt32LE(pe, 0x3c);
+  header.writeUInt32LE(0x4550, pe);
+  header.writeUInt16LE(1, pe + 6);
+  header.writeUInt16LE(optSize, pe + 20);
+  header.writeUInt16LE(0x20b, opt);
+  header.writeUInt32LE(0x2000, opt + 112 + 16);
+  header.writeUInt32LE(resourceBytes, opt + 112 + 20);
+  header.write('.rsrc', section);
+  header.writeUInt32LE(resourceBytes, section + 8);
+  header.writeUInt32LE(0x2000, section + 12);
+  header.writeUInt32LE(resourceBytes, section + 16);
+  header.writeUInt32LE(resourceOffset, section + 20);
+  return header;
+}
 
 (async () => {
   // ---------- leitura: abrir o começo de um arquivo não baixa 16 MB ----------
@@ -28,21 +46,28 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   assert.strictEqual(maxSimult, 4, 'leitura contínua (cópia) acelera para 4 em paralelo');
   console.log('OK: ler o começo baixa 1-2 pedaços; cópia continua em 4 paralelos');
 
-  // ---------- região dos ícones de um .exe de verdade ----------
-  const exe = fs.readFileSync(EXE);
-  const r = regiaoIconesPE(exe.subarray(0, MB));
-  assert.ok(r && r.inicio > 0 && r.inicio + r.tam <= exe.length, 'achou a seção de recursos do .exe');
+  // The parser needs only the PE header and section table.
+  const r = regiaoIconesPE(peFixture(512, 1024));
+  assert.deepStrictEqual(r, { inicio: 512, tam: 1024 });
   assert.strictEqual(regiaoIconesPE(Buffer.from('não é exe')), null);
-  console.log(`OK: ícones do regedit.exe ficam em ${r.inicio}..${r.inicio + r.tam} (${exe.length} bytes)`);
+  console.log('OK: PE resource section detected from the header');
 
   // .exe grande (ícones no fim): ao abrir a pasta, busca o começo E o pedaço dos ícones; depois vem do disco
-  const ELECTRON = path.join(__dirname, '..', 'node_modules', 'electron', 'dist', 'electron.exe');
-  const fd = fs.openSync(ELECTRON, 'r');
-  const tamGrande = fs.fstatSync(fd).size;
-  const lerArq = (o, n) => { const b = Buffer.alloc(Math.min(n, tamGrande - o)); fs.readSync(fd, b, 0, b.length, o); return b; };
+  const iconStart = 130 * MB - 512;
+  const icon = Buffer.alloc(4096, 0xb7);
+  const header = peFixture(iconStart, icon.length);
+  const tamGrande = 131 * MB;
+  const lerArq = (offset, length) => {
+    const result = Buffer.alloc(Math.min(length, tamGrande - offset));
+    for (const [start, bytes] of [[0, header], [iconStart, icon]]) {
+      const first = Math.max(start, offset), last = Math.min(start + bytes.length, offset + result.length);
+      if (first < last) bytes.copy(result, first - offset, first - start, last - start);
+    }
+    return result;
+  };
   const grande = { subarray: (s, e) => lerArq(s, e - s) };
   const pe = regiaoIconesPE(lerArq(0, MB));
-  assert.ok(pe.inicio > 100 * MB, 'no electron.exe os ícones ficam lá no fim');
+  assert.deepStrictEqual(pe, { inicio: iconStart, tam: icon.length });
   const dir = path.join(tmp, 'previas');
   const falso = () => {
     const t = new TelegramStorage({ apiId: 1, apiHash: 'a'.repeat(32), session: '', cacheDir: dir });
@@ -66,7 +91,9 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   assert.deepStrictEqual(baixados, [], 'cabeçalho e ícones vieram do cache em disco');
   console.log('OK: .exe — começo e pedaço dos ícones pré-carregados e guardados');
 
+  if (process.platform !== 'win32' || process.env.TELE2DRIVE_TEST_NATIVE !== '1') return;
   // ---------- pré-carregador do Windows (thumbcache/iconcache) ----------
+  const EXE = path.join(process.env.SystemRoot, 'regedit.exe');
   const pasta = path.join(tmp, 'unidade');
   fs.mkdirSync(pasta);
   const foto = path.join(process.env.SystemRoot, 'Web', 'Wallpaper', 'Windows', 'img0.jpg');
@@ -88,7 +115,6 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   assert.strictEqual(m2._candidatos().length, 0, 'não refaz depois de reiniciar');
   console.log(`OK: pré-carregador gerou ${inf.feitos} ícones/miniaturas pelo Windows`);
 
-  fs.rmSync(tmp, { recursive: true, force: true });
   console.log('TUDO OK');
-  process.exit(0);
-})().catch((e) => { console.error('FALHOU:', e); process.exit(1); });
+})().finally(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  .catch((error) => { console.error('FALHOU:', error); process.exitCode = 1; });

@@ -1,8 +1,9 @@
 'use strict';
-// Conexão com o Telegram (MTProto via GramJS, a mesma base do TeleDrive).
+// Telegram storage uses the GramJS-compatible MTProto client.
 // Login com a conta do usuário, canal privado como "disco", envio/leitura por partes.
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const bigInt = require('big-integer');
 const { TelegramClient, Api } = require('telegram');
 const { StringSession } = require('telegram/sessions');
@@ -11,6 +12,8 @@ const { computeCheck } = require('telegram/Password');
 const { Previas } = require('./previas');
 const { aplicarCTR, novoCifrador } = require('./cifra');
 const crypto = require('crypto');
+const { version: appVersion } = require('../package.json');
+const osLabel = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[process.platform] || os.type();
 
 const CHANNEL_TITLE = 'Tele2Drive';
 const CHANNEL_MARK = '#teledisco-v1';
@@ -49,9 +52,9 @@ class TelegramStorage {
     this.client = new TelegramClient(new StringSession(session || ''), this.apiId, this.apiHash, {
       connectionRetries: 10,
       autoReconnect: true,
-      deviceModel: 'Tele2Drive',
-      appVersion: '0.11.1',
-      systemVersion: 'Windows',
+      deviceModel: 'Tele2Drive Universal',
+      appVersion,
+      systemVersion: `${osLabel} ${os.release()} (${process.arch})`,
     });
     this.client.setLogLevel('error');
     this.peer = null; // InputPeerChannel

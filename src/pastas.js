@@ -111,19 +111,28 @@ class Pastas {
 
   _agendar() {
     clearTimeout(this._timer);
-    this._timer = setTimeout(() => this.processarPendentes().catch((x) => this.log('Folders:', x.errorMessage || x.message)), 8000);
+    if (!this.e.backgroundTimers || this.e._parando) return;
+    this._timer = setTimeout(() => this.e._serial(() => this.processarPendentes())
+      .catch((x) => this.log('Folders:', x.errorMessage || x.message)), 8000);
   }
+
+  pararTimer() { clearTimeout(this._timer); }
 
   /** Cria canais das pastas novas e move para o canal certo os arquivos que mudaram de pasta. */
   async processarPendentes() {
     const lista = [...this.pendentes];
-    this.pendentes.clear();
     for (const top of lista) {
+      this.pendentes.delete(top);
       const node = this.index.get(top);
       if (!node || node.type !== 'dir') continue;
-      const e = this.entrada(top);
-      const ref = e && !e.off ? e.ref : (await this._criar(top)).ref;
-      await this.realocar(top, ref);
+      try {
+        const e = this.entrada(top);
+        const ref = e && !e.off ? e.ref : (await this._criar(top)).ref;
+        await this.realocar(top, ref);
+      } catch (error) {
+        this.pendentes.add(top);
+        throw error;
+      }
     }
   }
 

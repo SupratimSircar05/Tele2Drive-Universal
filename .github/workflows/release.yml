@@ -1,0 +1,180 @@
+name: Build desktop and CLI releases
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified release for the selected version tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 24.24.0
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  build:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, platform: windows, arch: x64, node_platform: win32, python_arch: x64}
+          - {runner: windows-11-arm, platform: windows, arch: arm64, node_platform: win32, python_arch: arm64}
+          - {runner: macos-15-intel, platform: macos, arch: x64, node_platform: darwin, python_arch: x64}
+          - {runner: macos-15, platform: macos, arch: arm64, node_platform: darwin, python_arch: arm64}
+          - {runner: ubuntu-22.04, platform: linux, arch: x64, node_platform: linux, python_arch: x64}
+          - {runner: ubuntu-22.04-arm, platform: linux, arch: arm64, node_platform: linux, python_arch: arm64}
+    env:
+      CLI_ANYTHING_FORCE_INSTALLED: "1"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      TELE2DRIVE_BACKEND: ${{ github.workspace }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: ${{ matrix.python_arch }}
+      - name: Verify target
+        env:
+          TARGET: ${{ matrix.node_platform }}-${{ matrix.arch }}
+        run: |
+          node -e 'if (process.platform + "-" + process.arch !== process.env.TARGET) process.exit(1)'
+          python -c "import platform; print(platform.system(), platform.machine())"
+      - name: Install Linux desktop test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgtk-3-0 libnss3 libgbm1 libasound2
+      - name: Install build dependencies
+        run: |
+          npm ci
+          python -m pip install './agent-harness' pytest build pyinstaller==6.22.3
+      - name: Verify core and installed CLI
+        run: |
+          npm test
+          python -m pytest -v --tb=short agent-harness/cli_anything/tele2drive/tests
+      - name: Verify Electron renderer
+        if: runner.os != 'Linux'
+        run: npm run test:ui
+      - name: Verify Electron renderer on Linux
+        if: runner.os == 'Linux'
+        env:
+          TELE2DRIVE_TEST_NO_SANDBOX: "1"
+        run: xvfb-run -a npm run test:ui
+      - name: Build desktop installers
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: npm run dist -- "--$ARCH"
+      - name: Inspect desktop bundle
+        run: node build/verify-asar.js
+      - name: Verify macOS bundle signature and disk image
+        if: runner.os == 'macOS'
+        run: |
+          app=$(find dist -maxdepth 2 -type d -name '*.app' -print -quit)
+          test -n "$app"
+          codesign --verify --deep --strict "$app"
+          hdiutil verify dist/Tele2Drive-Universal-GUI-*.dmg
+      - name: Build and test standalone CLI
+        run: python build/package-cli.py --node-version "$NODE_VERSION"
+      - name: Build architecture-independent Python wheel
+        if: matrix.platform == 'linux' && matrix.arch == 'x64'
+        run: python -m build --wheel --outdir dist/release agent-harness
+      - name: Collect verified release files
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: python build/release-assets.py collect "$PLATFORM" "$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tele2drive-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  assemble:
+    runs-on: ubuntu-22.04
+    needs: build
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tele2drive-*
+          path: release
+          merge-multiple: true
+      - name: Verify complete release and write checksums
+        run: python3 build/release-assets.py manifest release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-release-files
+          path: release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-22.04
+    needs: assemble
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-release-files
+          path: release
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')
+          if [ "$TAG" != "v$version" ]; then
+            echo "Tag $TAG does not match package version $version" >&2
+            exit 1
+          fi
+          (cd release && sha256sum -c SHA256SUMS)
+          prerelease=()
+          if [[ "$version" == *-* ]]; then prerelease+=(--prerelease); fi
+          if ! gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --title "Tele2Drive Universal $TAG" \
+              --notes-file .github/RELEASE_NOTES.md "${prerelease[@]}"
+          fi
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+            remote_count=$(gh release view "$TAG" --json assets --jq '.assets | length')
+            local_count=$(find release -maxdepth 1 -type f | wc -l | tr -d ' ')
+            [ "$remote_count" = "$local_count" ]
+            echo "Release $TAG is already published with $remote_count assets"
+            exit 0
+          fi
+          gh release upload "$TAG" --clobber release/*
+          gh release edit "$TAG" --draft=false
+          gh release view "$TAG" --json url,assets --jq '{url, assets: [.assets[].name]}'

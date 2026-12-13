@@ -1,43 +1,50 @@
 {
-  "name": "tele2drive",
-  "version": "0.11.1",
-  "description": "Tele2Drive - use Telegram as an unlimited drive on Windows",
+  "name": "tele2drive-universal",
+  "version": "1.0.0-beta.1",
+  "description": "Access and mount your Telegram-backed drive on Windows, macOS, and Linux",
   "main": "main.js",
-  "author": "dimzfrantic",
+  "author": "Supratim Sircar",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "scripts": {
     "start": "electron .",
     "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-drive.js",
-    "test:ui": "electron build/verify-login-flow.js && electron build/verify-update-banner.js",
-    "dist": "npm run dist:personal && npm run dist:public",
-    "clean": "node build/limpar.js",
-    "dist:personal": "node build/limpar-dist.js && electron-builder --win nsis portable && node build/limpar-dist.js && node build/limpar.js",
-    "dist:public": "node build/limpar-dist.js && electron-builder --win nsis portable --config build/public.config.js && node build/limpar-dist.js && node build/limpar.js"
+    "test:ui": "node build/test-ui.js",
+    "dist": "electron-builder --publish never",
+    "dist:dir": "electron-builder --dir --publish never"
   },
   "build": {
-    "appId": "com.dimzfrantic.tele2drive",
-    "productName": "Tele2Drive",
-    "copyright": "Modified by dimzfrantic - based on Xerife TeleDisco by Xerife Tech",
+    "appId": "io.github.supratimsircar05.tele2driveuniversal",
+    "productName": "Tele2Drive Universal",
+    "copyright": "Based on Xerife TeleDisco by Xerife Tech and Tele2Drive by dimzfrantic",
+    "afterPack": "build/prepare-mac-app.js",
     "files": [
       "main.js",
       "preload.js",
-      "src/**",
+      "src/**/*.js",
       "renderer/**",
-      "assets/**"
+      "assets/icon.ico",
+      "assets/icon.png",
+      "!src/chave-api.dat"
     ],
     "extraResources": [
       {
-        "from": "vendor",
-        "to": "vendor",
+        "from": ".",
+        "to": "licenses",
         "filter": [
-          "rclone.exe",
-          "winfsp.msi",
+          "LICENSE",
+          "LICENCA.txt"
+        ]
+      },
+      {
+        "from": "vendor",
+        "to": "licenses",
+        "filter": [
           "LICENSE*"
         ]
       }
     ],
-    "compression": "maximum",
+    "artifactName": "Tele2Drive-Universal-v${version}-${os}-${arch}.${ext}",
     "npmRebuild": false,
     "directories": {
       "output": "dist"
@@ -46,30 +53,57 @@
       "icon": "assets/icon.ico",
       "target": [
         "nsis",
-        "portable"
-      ]
+        "zip"
+      ],
+      "artifactName": "Tele2Drive-Universal-GUI-v${version}-windows-${arch}.${ext}"
     },
     "nsis": {
-      "include": "build/installer.nsh",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Tele2Drive",
-      "artifactName": "Tele2Drive-${version}-setup.${ext}"
+      "shortcutName": "Tele2Drive Universal",
+      "license": "LICENSE"
     },
-    "portable": {
-      "artifactName": "Tele2Drive-${version}-portable.${ext}"
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.utilities",
+      "identity": "-",
+      "target": [
+        "dmg"
+      ],
+      "artifactName": "Tele2Drive-Universal-GUI-v${version}-macos-${arch}.${ext}",
+      "hardenedRuntime": false,
+      "timestamp": "none",
+      "notarize": false
+    },
+    "linux": {
+      "executableName": "tele2drive-universal",
+      "icon": "assets/icon.png",
+      "category": "Utility",
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "artifactName": "Tele2Drive-Universal-GUI-v${version}-linux-${arch}.${ext}"
     }
   },
   "dependencies": {
     "big-integer": "^1.6.52",
     "qrcode": "^1.5.4",
-    "telegram": "^2.26.22"
+    "telegram": "npm:teleproto@1.237.0"
   },
   "devDependencies": {
-    "electron": "^45.5.0",
-    "electron-builder": "^26.18.0"
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "homepage": "https://github.com/SupratimSircar05/Tele2Drive-Universal",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SupratimSircar05/Tele2Drive-Universal.git"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }
