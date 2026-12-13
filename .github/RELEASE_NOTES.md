@@ -1,4 +1,4 @@
-This release candidate fixes stale mount state after macOS detaches an FSKit drive. It also hardens backup cancellation and index publishing, protects account data when switching Telegram accounts, and verifies that the packaged CLI reports the matching version.
+This release candidate protects newer file data from overlapping uploads that finish out of order. It also fixes stale mount state after macOS detaches an FSKit drive, hardens backup cancellation and index publishing, protects account data when switching Telegram accounts, and verifies that the packaged CLI reports the matching version.
 
 The installer sets up native mounting on Windows, macOS, and Linux. Rerun the same command to repair or update individual components while keeping your existing profiles, keys, and drive data.
 

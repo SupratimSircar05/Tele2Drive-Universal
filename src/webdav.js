@@ -5,7 +5,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { norm, parentOf, baseOf, tagParte: tagMsg } = require('./index-store');
+const { norm, keyOf, parentOf, baseOf, tagParte: tagMsg } = require('./index-store');
 
 const PART_SIZE = 1900 * 1024 * 1024; // abaixo do limite de 2 GB por arquivo do Telegram
 const FAKE_TOTAL = 1024 ** 5; // 1 PB: o Windows mostra a unidade como "infinita"
@@ -43,6 +43,7 @@ class DriveServer {
     this.port = 0;
     this.carenciaApagar = 2 * 60 * 1000; // versão antiga de um arquivo substituído: apaga depois de 2 min
     this.active = new Map(); // id -> {type, name, done, total}
+    this.activePuts = new Map();
   }
 
   listen(port = 0) {
@@ -281,6 +282,11 @@ class DriveServer {
     const chave = this.ganchos.chaveCifra ? this.ganchos.chaveCifra() : null;
     const parts = [];
     const t = this._track('enviando', name, total || 0);
+    const key = keyOf(p);
+    const uploads = this.activePuts.get(key) || { active: 0, admitted: 0, committed: 0 };
+    this.activePuts.set(key, uploads);
+    uploads.active++;
+    const order = ++uploads.admitted;
     let ref = null, envio = null, noEnvio = 0, enviadoAntes = 0, old;
     try {
       ref = this.ganchos.canalPara ? await this.ganchos.canalPara(p) : null;
@@ -319,13 +325,25 @@ class DriveServer {
       const recebido = parts.reduce((a, x) => a + x.size, 0);
       if (total !== null && recebido !== total) throw new Error(`Incomplete upload (${recebido} of ${total} bytes)`);
       if (noOverwrite && this.index.get(p)) throw Object.assign(new Error('The destination already exists'), { code: 'EEXIST' });
+      if (order < uploads.committed) {
+        // The newer overlapping PUT already owns this path. rclone can delete
+        // the destination after a failed PUT, so acknowledge without replacing it.
+        res.writeHead(204);
+        res.end();
+        await this._deleteOrphans(parts).catch((e) => this.log('Could not clean superseded upload parts:', e.message));
+        return;
+      }
       old = this.index.putFile(p, { size: recebido, parts });
+      uploads.committed = order;
     } catch (e) {
       if (envio) envio.cancelar();
       // desfaz o que já subiu
       await this._deleteOrphans(parts);
       throw e;
-    } finally { this._untrack(t); }
+    } finally {
+      if (--uploads.active === 0) this.activePuts.delete(key);
+      this._untrack(t);
+    }
 
     // grava no índice e apaga a versão antiga (se ninguém mais usa)
     const size = parts.reduce((a, x) => a + x.size, 0);

@@ -179,6 +179,51 @@ async function testDetachedFsKitUnmount(base) {
   console.log('OK: direct FSKit recovers after the original directory returns and termination is sent; cached and attached mounts stay guarded');
 }
 
+async function testOverlappingPuts(server, storage, port, headers) {
+  const url = `http://127.0.0.1:${port}`;
+  const put = (p, body) => fetch(url + p, { method: 'PUT', headers, body });
+  const read = async (p) => (await fetch(url + p, { headers })).text();
+  const originalHooks = server.ganchos;
+
+  for (const { name, olderBytes, newerFails = false } of [
+    { name: 'empty', olderBytes: '' },
+    { name: 'nonempty', olderBytes: 'superseded file bytes' },
+    { name: 'failed', olderBytes: 'surviving file bytes', newerFails: true },
+  ]) {
+    const oldPath = `/OLDER-${name}`;
+    const newPath = oldPath.toLowerCase();
+    let announce, resume;
+    const waiting = new Promise((resolve) => { announce = resolve; });
+    const paused = new Promise((resolve) => { resume = resolve; });
+    server.ganchos = { ...originalHooks, async canalPara(p) {
+      if (p === oldPath) { announce(); await paused; }
+      if (p === newPath && newerFails) throw Object.assign(new Error('Fixture upload denied'), { code: 'EPERM' });
+      return null;
+    } };
+    const deletions = storage.deleted.length;
+    const older = put(oldPath, olderBytes);
+    try {
+      await waiting;
+      assert.strictEqual((await put(newPath, 'newest file bytes')).status, newerFails ? 403 : 201);
+      resume();
+      const response = await older;
+      assert.strictEqual(response.status, newerFails ? 201 : 204);
+      assert.strictEqual(await response.text(), '');
+      assert.strictEqual(await read(newPath), newerFails ? olderBytes : 'newest file bytes');
+      assert.strictEqual(storage.deleted.length - deletions, !newerFails && olderBytes ? 1 : 0);
+      assert.strictEqual(server.activePuts.size, 0);
+    } finally {
+      resume();
+      await older.catch(() => {});
+      server.ganchos = originalHooks;
+    }
+  }
+
+  assert.strictEqual((await put('/older-empty', '')).status, 204);
+  assert.strictEqual(await read('/older-empty'), '');
+  console.log('OK: later successful PUTs retain their exact bytes, superseded parts are cleaned, and subsequent truncation still works');
+}
+
 (async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'teledisco-test-'));
   const index = new IndexStore(path.join(base, 'indice.json'));
@@ -251,6 +296,7 @@ async function testDetachedFsKitUnmount(base) {
     r = await fetch(`http://127.0.0.1:${port}/race`, { method: 'DELETE', headers: H });
     assert.strictEqual(r.status, 204);
     console.log('OK: concurrent create-only uploads retain one file and clean up the losing upload');
+    await testOverlappingPuts(server, storage, port, H);
 
     if (process.env.TELE2DRIVE_TEST_RCLONE === '1') {
       const rclone = findRclone();
