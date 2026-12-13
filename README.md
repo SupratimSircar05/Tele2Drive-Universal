@@ -8,6 +8,22 @@ Access your Telegram-backed drive on Windows, macOS, and Linux. Mount it in your
 
 ## Install
 
+### One command
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run the same command in PowerShell, Command Prompt, or your macOS or Linux terminal:
+
+```sh
+uv run --no-project https://raw.githubusercontent.com/SupratimSircar05/Tele2Drive-Universal/main/install.py
+```
+
+The [installer](install.py) detects x64 or ARM64, checks the release downloads against SHA-256, and installs the desktop app and CLI for your account. It uses the latest stable release, or the newest prerelease while there is no stable release. Run the same command again to update.
+
+Open **Tele2Drive Universal** from Start on Windows, your home **Applications** folder on macOS, or your application menu on Linux. Use `cli-anything-tele2drive` in a new terminal on Windows. On macOS and Linux, add `~/.local/bin` to PATH if your shell does not already include it. The installer prints the exact paths to both apps.
+
+For a specific release, append `--version v1.0.0-beta.3`. Append `--prefix "./Tele2Drive"` for an isolated install without launchers or PATH changes. If you want a drive letter or mounted folder, install the [mount dependencies](#mount-in-your-file-manager) separately.
+
+### Download manually
+
 Each platform has separate **x64** and **arm64** downloads. Choose x64 for Intel or AMD 64-bit, and arm64 for Apple silicon or other 64-bit ARM.
 
 | Platform | Desktop app | Command line |

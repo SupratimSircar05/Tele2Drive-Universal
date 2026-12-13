@@ -3,6 +3,7 @@ node_modules/
 dist/
 dist-public/
 *.log
+__pycache__/
 
 # chave do app no Telegram (cada um grava a sua: node build/definir-chave.js)
 src/chave-api.dat
