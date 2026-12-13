@@ -96,18 +96,27 @@ class Backend:
         return response["data"]
 
     def close(self):
-        if self.process is None:
+        process = self.process
+        if process is None:
             return
+        self.process = None
         try:
-            with suppress(OSError):
-                self.process.stdin.close()
+            if process.stdin and not process.stdin.closed:
+                with suppress(OSError):
+                    process.stdin.write('{"op":"shutdown"}\n')
+                    process.stdin.flush()
+                with suppress(OSError):
+                    process.stdin.close()
+            process.stdin = None
             try:
-                self.process.wait(timeout=15)
+                # Node can still be writing the cancellation reply. Drain its
+                # stdout while waiting, including when Windows uses async pipes.
+                process.communicate(timeout=15)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=5)
+                process.kill()
+                process.communicate(timeout=5)
         finally:
-            self.process.stdout.close()
+            process.stdout.close()
 
     def __exit__(self, *_):
         self.close()

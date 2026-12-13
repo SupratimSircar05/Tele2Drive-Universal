@@ -7,7 +7,6 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { Console } = require('node:console');
 const { Writable } = require('node:stream');
-const { finished } = require('node:stream/promises');
 
 // Telegram's library logs to the global console, including during sign-in.
 // Keep the protocol stream private and keep account information out of logs.
@@ -254,24 +253,46 @@ async function dispatch(request) {
 
 async function main() {
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
-  input.once('close', () => cancellation.abort());
-  for await (const line of input) {
-    let response;
+  let pending = Promise.resolve();
+  let closing = false;
+  const closed = new Promise(resolve => input.once('close', () => {
+    closing = true;
+    cancellation.abort();
+    resolve();
+  }));
+  input.once('error', () => input.close());
+  process.stdout.once('error', () => input.close());
+  const send = response => process.stdout.write(JSON.stringify(response) + '\n');
+
+  // Keep reading control frames while a backup operation is using the engine.
+  input.on('line', line => {
+    if (closing) return;
+    let request;
     try {
-      const request = JSON.parse(line);
-      if (request.op === 'shutdown') {
-        await shutdown();
-        break;
-      }
-      response = { ok: true, data: await dispatch(request) };
+      request = JSON.parse(line);
     } catch (error) {
-      response = { ok: false, error: hideSecrets(error) };
+      pending = pending.then(() => send({ ok: false, error: hideSecrets(error) }));
+      return;
     }
-    process.stdout.write(JSON.stringify(response) + '\n');
-  }
+    if (request?.op === 'shutdown') {
+      input.close();
+      return;
+    }
+    pending = pending.then(async () => {
+      try {
+        send({ ok: true, data: await dispatch(request) });
+      } catch (error) {
+        send({ ok: false, error: hideSecrets(error) });
+      }
+    });
+  });
+
+  await closed;
+  await pending;
   await shutdown();
-  process.stdout.end();
-  await finished(process.stdout);
+  await new Promise((resolve, reject) => {
+    process.stdout.write('', error => error ? reject(error) : resolve());
+  });
 }
 
 main().then(() => process.exit(0), () => process.exit(1));

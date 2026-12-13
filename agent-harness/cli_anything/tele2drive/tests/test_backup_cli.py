@@ -2,6 +2,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess
+from threading import Thread
 
 import pytest
 from click.testing import CliRunner
@@ -61,7 +62,8 @@ def test_backup_protocol_distinguishes_index_failure_and_redacts_secret(tmp_path
         assert restored["destination"] == str(tmp_path / "restore")
 
 
-def test_backup_protocol_cancels_on_frontend_eof(tmp_path, bridge_launch, monkeypatch):
+@pytest.mark.parametrize("control", ["eof", "shutdown"])
+def test_backup_protocol_cancels_from_frontend(tmp_path, bridge_launch, monkeypatch, control):
     monkeypatch.setattr(tele2drive_backend, "find_backend", lambda: bridge_launch)
     with tele2drive_backend.Backend(tmp_path, PROFILE_PASSPHRASE) as bridge:
         process = bridge.process
@@ -72,9 +74,24 @@ def test_backup_protocol_cancels_on_frontend_eof(tmp_path, bridge_launch, monkey
         process.stdin.write(json.dumps(request) + "\n")
         process.stdin.flush()
         assert json.loads(process.stdout.readline())["event"] == "progress"
-        process.stdin.close()
-        assert process.wait(timeout=8) == 0
-        assert json.loads(process.stdout.readline()) == {
+        replies = []
+        reader = Thread(target=lambda: replies.append(process.stdout.read()), daemon=True)
+        reader.start()
+        try:
+            if control == "eof":
+                process.stdin.close()
+            else:
+                # Keep the pipe open to verify that the frame alone cancels.
+                process.stdin.write('{"op":"shutdown"}\n')
+                process.stdin.flush()
+            assert process.wait(timeout=8) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            reader.join(timeout=5)
+        assert not reader.is_alive()
+        assert json.loads(replies[0]) == {
             "ok": False,
             "error": "Backup cancelled when the frontend closed.",
         }
