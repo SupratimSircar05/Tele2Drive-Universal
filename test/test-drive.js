@@ -276,21 +276,24 @@ async function testDetachedFsKitUnmount(base) {
     try {
       const root = m.path;
       const ls = await fsp.readdir(root);
-      assert.deepStrictEqual(ls, ['Pasta A']);
+      // macOS can create this volume metadata immediately after a local FSKit mount.
+      const entries = process.platform === 'darwin' ? ls.filter(name => name !== '.fseventsd') : ls;
+      assert.deepStrictEqual(entries, ['Pasta A']);
       const got = await fsp.readFile(path.join(root, 'Pasta A', 'renomeado.bin'));
       assert.strictEqual(sha(got), sha(data), 'leitura pela unidade difere');
       console.log('OK: leitura pela unidade', letter);
 
       await fsp.mkdir(path.join(root, 'Nova Pasta', 'Sub'), { recursive: true });
       const big = crypto.randomBytes(12 * 1024 * 1024);
+      const note = Buffer.from('olá TeleDisco');
       await fsp.writeFile(path.join(root, 'Nova Pasta', 'Sub', 'grande.dat'), big);
-      await fsp.writeFile(path.join(root, 'nota.txt'), 'olá TeleDisco');
+      await fsp.writeFile(path.join(root, 'nota.txt'), note);
       await fsp.rename(path.join(root, 'nota.txt'), path.join(root, 'Nova Pasta', 'nota-movida.txt'));
       // espera o write-back do rclone enviar
       for (let i = 0; i < 60; i++) {
         const n = index.get('/Nova Pasta/Sub/grande.dat');
         const t = index.get('/Nova Pasta/nota-movida.txt');
-        if (n && n.size === big.length && t && t.size > 0 && !index.get('/nota.txt')) break;
+        if (n && n.size === big.length && t && t.size === note.length && !index.get('/nota.txt')) break;
         await sleep(500);
       }
       const n = index.get('/Nova Pasta/Sub/grande.dat');
@@ -298,7 +301,11 @@ async function testDetachedFsKitUnmount(base) {
       const chunks = [];
       for (const p of n.parts) for await (const b of storage.readRange(p, 0, p.size - 1)) chunks.push(b);
       assert.strictEqual(sha(Buffer.concat(chunks)), sha(big), 'conteúdo enviado difere');
-      assert.ok(index.get('/Nova Pasta/nota-movida.txt'), 'renomear entre pastas falhou');
+      const renamed = index.get('/Nova Pasta/nota-movida.txt');
+      assert.ok(renamed && renamed.size === note.length, 'renomear entre pastas falhou');
+      const movedChunks = [];
+      for (const p of renamed.parts) for await (const b of storage.readRange(p, 0, p.size - 1)) movedChunks.push(b);
+      assert.deepStrictEqual(Buffer.concat(movedChunks), note);
       console.log('OK: escrita, pastas e mover pela unidade');
 
       await fsp.rm(path.join(root, 'Nova Pasta'), { recursive: true, force: true });
