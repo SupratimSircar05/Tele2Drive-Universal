@@ -32,6 +32,27 @@ function sameEntry(before, after) {
     before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
 }
 
+function parseMountPoints(mountInfo) {
+  const points = new Set();
+  for (const line of mountInfo.split('\n')) {
+    const mountPoint = line.split(' ')[4];
+    if (mountPoint?.startsWith('/')) {
+      points.add(mountPoint.replace(/\\(040|011|012|134)/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
+    }
+  }
+  return points;
+}
+
+async function linuxMountPoints() {
+  if (process.platform !== 'linux') return new Set();
+  try {
+    return parseMountPoints(await fsp.readFile('/proc/self/mountinfo', 'utf8'));
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) return new Set();
+    throw error;
+  }
+}
+
 function describe(parts, type, size) {
   if (parts.length > MAX_PATH_DEPTH || parts.some(part => !validPart(part))) {
     throw new Error('The backup contains a path that is unsupported on this filesystem.');
@@ -65,11 +86,18 @@ async function* fileBytes(location, before, signal) {
   }
 }
 
-async function* archiveTree({ location, info, rootName, kind, excluded, stats, signal }) {
+async function* archiveTree({ location, info, rootName, kind, excluded, stats, signal, mountPoints }) {
+  // Bind mounts may have the same st_dev as the selected source.
+  const mounts = mountPoints ?? await linuxMountPoints();
   async function* entry(absolute, parts, known) {
     signal?.throwIfAborted();
     if (excluded.some(directory => contains(directory, absolute))) {
       if (kind === 'image') throw new Error(`Backup set contains an excluded location: ${absolute}`);
+      stats.skipped++;
+      return;
+    }
+    if (absolute !== location && mounts.has(absolute)) {
+      if (kind === 'image') throw new Error(`Backup set contains a filesystem boundary: ${absolute}`);
       stats.skipped++;
       return;
     }
@@ -152,4 +180,4 @@ async function extractTree(reader, staging, signal, stats) {
   return root;
 }
 
-module.exports = { archiveTree, contains, extractTree };
+module.exports = { archiveTree, contains, extractTree, parseMountPoints };

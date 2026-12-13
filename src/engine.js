@@ -35,6 +35,14 @@ async function comTempo(promise, ms) {
 const WINDOWS = process.platform === 'win32';
 const DEFAULT_MOUNT_PATH = path.join(os.homedir(), 'Tele2Drive Universal');
 
+function remoteIndexData(remote) {
+  const data = remote.data;
+  if (!Number.isSafeInteger(remote.msgId) || !Array.isArray(data?.nodes) || data.nodes.some(node => (
+    typeof node?.path !== 'string' || (node.path !== '/' && node.type !== 'file' && node.type !== 'dir')
+  ))) throw new Error('The current Telegram drive index is invalid.');
+  return data;
+}
+
 class Engine {
   /**
    * @param {object} o
@@ -386,6 +394,10 @@ class Engine {
     const ch = await comTempo(this.tg.ensureChannel(this.config.channel), 60000);
     if (ch.created) this.log('Private channel created:', ch.title);
     else this.log('Using channel:', ch.title || this.config.channel?.title);
+    if (ch.created && this.config.lastBackupMsgId) {
+      this.config.lastBackupMsgId = null;
+      fs.rmSync(this._arqBase(), { force: true });
+    }
     this.config.channel = { id: ch.id, hash: ch.hash, title: ch.title || this.config.channel?.title || 'Tele2Drive' };
     this.saveConfig(this.config);
     await this._loadIndex(ch.created);
@@ -394,7 +406,10 @@ class Engine {
     await this.startServer();
     this.status = 'conectado';
     this._parando = false;
-    if (this.backgroundTimers) this._iniciarTimers();
+    if (this.backgroundTimers) {
+      this._iniciarTimers();
+      if (this.config.indexBackupPending) this._scheduleBackup();
+    }
     this._emit();
     if (this.onLoggedIn) this.onLoggedIn();
   }
@@ -406,9 +421,13 @@ class Engine {
       const remoto = await this.tg.findLatestIndex(hasLocal ? this.config.lastBackupMsgId : null);
       if (remoto && !remoto.igual) {
         if (!hasLocal) {
-          this.index.fromJSON(remoto.data);
+          const data = remoteIndexData(remoto);
+          if (this.config.lastBackupMsgId && remoto.msgId < this.config.lastBackupMsgId) {
+            throw new Error('Could not verify the previously saved Telegram drive index.');
+          }
+          this.index.fromJSON(data);
           this.index.saveNow();
-          this._gravarBase(remoto.data);
+          this._gravarBase(data);
           this.config.lastBackupMsgId = remoto.msgId;
           this.saveConfig(this.config);
           this.log(`Index restored from Telegram (${this.index.stats().files} files).`);
@@ -427,15 +446,16 @@ class Engine {
   /** Junta o índice que outro computador salvou no canal com o deste computador. */
   _aplicarRemoto(remoto) {
     if (this.config.lastBackupMsgId && remoto.msgId <= this.config.lastBackupMsgId) return;
+    const data = remoteIndexData(remoto);
     const prevParts = [];
     for (const n of this.index.nodes.values()) {
       if (n.type === 'file') for (const pt of n.parts || []) if (!pt.chat || pt.dono) prevParts.push(pt);
     }
-    const { json, igualAoRemoto } = mesclarIndices(this._lerBase(), this.index.toJSON(), remoto.data);
+    const { json, igualAoRemoto } = mesclarIndices(this._lerBase(), this.index.toJSON(), data);
     const antes = this.index.stats().files;
     this.index.fromJSON(json);
     this.index.saveNow();
-    this._gravarBase(remoto.data);
+    this._gravarBase(data);
     this.config.lastBackupMsgId = remoto.msgId;
     this.saveConfig(this.config);
     if (!igualAoRemoto) this.index.changed(); // envia a versão juntada
@@ -761,13 +781,25 @@ class Engine {
   }
 
   _scheduleBackup() {
-    clearTimeout(this._backupTimer);
-    this._backupTimer = setTimeout(() => this.backupNow().catch((e) => this.log('Index backup failed:', e.message)), 30000);
+    if (this._parando) return;
+    this._cancelBackupTimer();
+    this._backupTimer = setTimeout(() => {
+      this._backupTimer = null;
+      this.backupNow().catch((e) => this.log('Index backup failed:', e.message));
+    }, 30000);
     this._backupTimer.unref();
   }
 
+  _cancelBackupTimer() {
+    clearTimeout(this._backupTimer);
+    this._backupTimer = null;
+  }
+
   async checkpointIndex() {
-    this.index.saveNow();
+    if (!this.tg?.peer) {
+      this.index.saveNow();
+      throw new Error('The local index was saved. Sign in to Telegram to upload it.');
+    }
     if (this._backingUp) await this._backingUp.catch(() => {});
     return this.backupNow();
   }
@@ -776,24 +808,40 @@ class Engine {
     if (!this.tg?.peer) return Promise.resolve();
     if (this._backingUp) return this._backingUp;
     this._backingUp = this._serial(async () => {
+      this._cancelBackupTimer();
+      this.index.saveNow();
+      if (!this.config.indexBackupPending) {
+        this.config.indexBackupPending = true;
+        this.saveConfig(this.config);
+      }
+      const known = this.config.lastBackupMsgId;
+      const remoto = await this.tg.findLatestIndex(known);
+      // A failed read must not replace a remote index we could not merge.
+      // If this profile already saw a newer checkpoint, a lagging lookup is
+      // not equivalent to an empty, new channel.
+      if (known && (!remoto || !Number.isSafeInteger(remoto.msgId) || remoto.msgId < known)) {
+        throw new Error('Could not verify the previously saved Telegram drive index. Local changes are still pending.');
+      }
+      if (remoto && !remoto.igual) this._aplicarRemoto(remoto);
       if (!this.backgroundTimers && this.pastas.pendentes.size) {
         await this.pastas.processarPendentes().catch((e) => this.log('Folder channel sync failed:', e.errorMessage || e.message));
       }
-      // antes de salvar, junta o que outro computador tenha mudado (para não apagar o trabalho dele)
-      try {
-        const remoto = await this.tg.findLatestIndex(this.config.lastBackupMsgId);
-        if (remoto && !remoto.igual) this._aplicarRemoto(remoto);
-      } catch (e) { this.log('Could not check the channel index:', e.message); }
       const old = this.config.lastBackupMsgId;
-      const json = this.index.toJSON();
+      // The active index can still change while Telegram acknowledges upload.
+      const json = structuredClone(this.index.toJSON());
       const id = await this.tg.backupIndex(json);
-      if (json.rev === this.index.rev) { clearTimeout(this._backupTimer); this._backupTimer = null; }
-      else this._scheduleBackup();
+      if (json.rev === this.index.rev) {
+        delete this.config.indexBackupPending;
+        this._cancelBackupTimer();
+      } else this._scheduleBackup();
       this.config.lastBackupMsgId = id;
       this.saveConfig(this.config);
       this._gravarBase(json);
       if (old && old !== id) await this.tg.deleteMessages([old]).catch(() => {});
       this.log('Index saved to Telegram (rev', this.index.rev + ').');
+    }).catch(error => {
+      if (this.backgroundTimers) this._scheduleBackup();
+      throw error;
     }).finally(() => { this._backingUp = null; });
     return this._backingUp;
   }
@@ -802,6 +850,7 @@ class Engine {
     await this.shutdown();
     if (this.tg) { await this.tg.connect().catch(() => {}); await this.tg.logout(); await this.tg.disconnect(); }
     this.config.session = ''; this.config.channel = null; this.config.lastBackupMsgId = null; this.config.chaveCifra = ''; this.config.cifrar = false;
+    delete this.config.indexBackupPending;
     if (this.tg) this.tg.chave = null;
     this.saveConfig(this.config);
     try { fs.rmSync(path.join(this.dataDir, 'indice.json'), { force: true }); } catch {}
@@ -821,7 +870,7 @@ class Engine {
     if (this.server) await this.server.close();
     if (this._backingUp) await this._backingUp.catch(() => {});
     if (this.index.rev && this._backupTimer) {
-      clearTimeout(this._backupTimer); this._backupTimer = null;
+      this._cancelBackupTimer();
       await this.backupNow().catch(() => {});
     }
     this.server = null;

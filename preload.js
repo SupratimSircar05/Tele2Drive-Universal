@@ -2,6 +2,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const call = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
+const listen = (ch) => (fn) => {
+  ipcRenderer.on(ch, (_event, data) => fn(data));
+};
 
 contextBridge.exposeInMainWorld('api', {
   estado: call('estado'),
@@ -12,7 +15,7 @@ contextBridge.exposeInMainWorld('api', {
   qrCancelar: call('qrCancelar'),
   pararReconexao: call('pararReconexao'),
   limparPrevias: call('limparPrevias'),
-  aoErro: (fn) => ipcRenderer.on('erro', (_e, m) => fn(m)),
+  aoErro: listen('erro'),
   montar: call('montar'),
   desmontar: call('desmontar'),
   escolherMontagem: call('escolherMontagem'),
@@ -27,7 +30,7 @@ contextBridge.exposeInMainWorld('api', {
   runBackup: call('runBackup'),
   cancelBackup: call('cancelBackup'),
   retryBackupIndex: call('retryBackupIndex'),
-  aoBackup: (fn) => ipcRenderer.on('backupState', (_e, state) => fn(state)),
+  aoBackup: listen('backupState'),
   conversas: call('conversas'),
   salvarSync: call('salvarSync'),
   sincronizar: call('sincronizar'),
@@ -49,5 +52,5 @@ contextBridge.exposeInMainWorld('api', {
   verificarAtualizacao: call('verificarAtualizacao'),
   ignorarAtualizacao: call('ignorarAtualizacao'),
   abrirAtualizacao: call('abrirAtualizacao'),
-  aoMudarEstado: (fn) => ipcRenderer.on('estado', (_e, s) => fn(s)),
+  aoMudarEstado: listen('estado'),
 });

@@ -10,6 +10,8 @@ let qrPedido = false;
 let editandoChave = false;   // public build: user asked to change the key from the login screen
 let mountFolderDraft;
 let mounting = false;
+let conversas = null;
+let chatRequest = null;
 
 const fmt = (b) => {
   if (!b) return '0 B';
@@ -93,9 +95,27 @@ function renderMountSetup(s) {
   $('mountSetupInstallerHint').classList.toggle('oculto', !canRepair);
 }
 
+function signedIn(s) { return s?.status === 'conectado' || s?.status === 'montado'; }
+
+function clearPreviousAccount() {
+  conversas = null;
+  chatRequest = null;
+  $('filtroConv').value = '';
+  $('listaConv').innerHTML = '<p class="vazio">Open this tab while signed in to load your chats.</p>';
+  desenharPastas([]);
+  agendaMexida = false;
+  $('apiHash').value = '';
+  $('apiHashLogin').value = '';
+  $('cod').value = '';
+  $('senha').value = '';
+  limpaSenhas();
+}
+
 function render(s) {
+  const logado = signedIn(s);
+  const accountChanged = signedIn(estado) && (!logado || estado.user?.id !== s.user?.id);
+  if (accountChanged) clearPreviousAccount();
   estado = s;
-  const logado = s.status === 'conectado' || s.status === 'montado';
   backups.setSession(logado, s.backupState);
   if (s.versao) $('versaoApp').textContent = 'v' + s.versao;
   // The header carries navigation only after sign-in. Before that the window has a single job —
@@ -135,8 +155,12 @@ function render(s) {
     if (s.status === 'aguardando-qr') qrPedido = true;
   } else {
     qrPedido = false;
+    $('qrImg').removeAttribute('src');
+    $('cod').value = '';
+    $('senha').value = '';
     mostrar({ unidade: 'telaUnidade', backups: 'telaBackups', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
     renderSync(s.sync);
+    if (accountChanged && telaAtual === 'sync') carregarConversas();
   }
 
   const windows = s.platform === 'win32';
@@ -210,6 +234,10 @@ function render(s) {
 // ---------- events ----------
 document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', async () => {
   document.querySelectorAll('.nav').forEach((x) => x.classList.toggle('ativo', x === b));
+  if (telaAtual === 'opcoes' && b.dataset.tela !== 'opcoes') {
+    $('apiHash').value = '';
+    limpaSenhas();
+  }
   telaAtual = b.dataset.tela;
   if (telaAtual === 'opcoes') carregarOpcoes();
   if (telaAtual === 'sync' && !conversas) carregarConversas();
@@ -245,8 +273,9 @@ $('btEntrar').onclick = async () => {
   if (r && r.needPassword) setTimeout(() => $('senha').focus(), 50);
 };
 $('btSenha').onclick = async () => {
-  const r = await chamar($('btSenha'), 'senha', $('senha').value);
+  const password = $('senha').value;
   $('senha').value = '';
+  const r = await chamar($('btSenha'), 'senha', password);
   if (r) toast('Signed in to Telegram.');
 };
 for (const [inp, bt] of [['tel', 'btCodigo'], ['cod', 'btEntrar'], ['senha', 'btSenha']]) {
@@ -373,7 +402,7 @@ async function salvarChave(idEl, hashEl, botao, primeiraVez) {
 $('btSalvarChave').onclick = () => salvarChave('apiId', 'apiHash', $('btSalvarChave'), false);
 $('btSalvarChaveLogin').onclick = () => salvarChave('apiIdLogin', 'apiHashLogin', $('btSalvarChaveLogin'), !(estado && estado.hasApi));
 $('btTrocarChave').onclick = () => { editandoChave = true; recarregarEstado(); };
-$('btCancelarChave').onclick = () => { editandoChave = false; qrPedido = false; recarregarEstado(); };
+$('btCancelarChave').onclick = () => { $('apiHashLogin').value = ''; editandoChave = false; qrPedido = false; recarregarEstado(); };
 $('btLimparChave').onclick = async () => {
   if (!confirm('Go back to the key built into this copy? You will be signed out if you are logged in.')) return;
   if (await chamar($('btLimparChave'), 'limparChaveApi')) {
@@ -420,7 +449,6 @@ $('btSair').onclick = async () => {
 };
 
 // ---------- sync ----------
-let conversas = null;
 const quando = (t) => (t ? new Date(t).toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' }) : '');
 function renderSync(sy) {
   if (!sy) return;
@@ -495,11 +523,25 @@ function desenharConversas() {
   }
 }
 async function carregarConversas() {
+  if (!signedIn(estado) || chatRequest) return;
+  const request = Symbol();
+  chatRequest = request;
   $('listaConv').innerHTML = '<p class="vazio">Loading your chats...</p>';
-  const r = await chamar(null, 'conversas');
-  if (!r) { $('listaConv').innerHTML = '<p class="vazio">Could not load the chats.</p>'; return; }
-  conversas = r;
-  desenharConversas();
+  try {
+    const response = await api.conversas();
+    if (chatRequest !== request) return;
+    if (!response.ok || !Array.isArray(response.data)) {
+      $('listaConv').innerHTML = '<p class="vazio">Could not load the chats.</p>';
+      if (response.error) toast(response.error, true);
+      return;
+    }
+    conversas = response.data;
+    desenharConversas();
+  } catch {
+    if (chatRequest === request) $('listaConv').innerHTML = '<p class="vazio">Could not load the chats.</p>';
+  } finally {
+    if (chatRequest === request) chatRequest = null;
+  }
 }
 const escolha = () => (conversas || []).map(({ key, title, kind, ref, on }) => ({ key, title, kind, ref, on }));
 $('filtroConv').addEventListener('input', () => conversas && desenharConversas());

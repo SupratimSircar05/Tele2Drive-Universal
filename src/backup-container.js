@@ -16,11 +16,8 @@ const SCRYPT = { N: 2 ** 17, r: 8, p: 1, maxmem: 192 * 1024 * 1024 };
 const derive = promisify(crypto.scrypt);
 
 function checkedPassphrase(passphrase) {
-  if (typeof passphrase !== 'string' || Buffer.byteLength(passphrase, 'utf8') > 1024) {
-    throw new Error('Enter a backup passphrase of 12 or more characters and at most 1024 UTF-8 bytes.');
-  }
-  const value = passphrase.normalize('NFC');
-  if ([...value].length < 12 || Buffer.byteLength(value, 'utf8') > 1024) {
+  const value = typeof passphrase === 'string' ? passphrase.normalize('NFC') : '';
+  if (!value.isWellFormed() || Buffer.byteLength(value, 'utf8') > 1024 || [...value].length < 12) {
     throw new Error('Enter a backup passphrase of 12 or more characters and at most 1024 UTF-8 bytes.');
   }
   return value;

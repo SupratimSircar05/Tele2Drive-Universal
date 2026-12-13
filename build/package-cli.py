@@ -15,6 +15,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from packaging.version import Version
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
@@ -98,7 +100,10 @@ def copy_licenses(target):
         download(f"https://raw.githubusercontent.com/python/cpython/v{version}/LICENSE", python_license)
 
 
-def smoke(executable):
+def smoke(executable, expected_version):
+    actual = run(str(executable), "--version", capture_output=True).stdout.strip()
+    if actual != f"Tele2Drive Universal CLI, version {expected_version}":
+        raise RuntimeError(f"Standalone CLI version differs from the package version {expected_version}.")
     with tempfile.TemporaryDirectory() as temporary:
         env = os.environ.copy()
         env.pop("TELE2DRIVE_BACKEND", None)
@@ -116,6 +121,7 @@ def smoke(executable):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node-version", default="24.24.0")
+    parser.add_argument("--production-signing", action="store_true")
     options = parser.parse_args()
 
     node = shutil.which("node")
@@ -133,6 +139,15 @@ def main():
         raise RuntimeError(f"Node.js architecture {arch} differs from Python architecture {python_arch}")
 
     version = json.loads((ROOT / "package.json").read_text())["version"]
+    expected_version = str(Version(version))
+    install_version = importlib.metadata.version(CLI)
+    if install_version != expected_version:
+        raise RuntimeError(f"The installed CLI is {install_version}, expected {expected_version}. Reinstall ./agent-harness.")
+    signing_arguments = []
+    if options.production_signing and node_platform == "darwin":
+        signing_arguments = ["--codesign-identity", os.environ["RELEASE_MAC_IDENTITY"]]
+    elif options.production_signing and node_platform != "win32":
+        raise RuntimeError("Native CLI signing is supported on Windows and macOS. Linux uses release provenance.")
     bundle_name = f"Tele2Drive-Universal-CLI-v{version}-{target}-{arch}"
     work = DIST / "cli-work"
     release = DIST / "release"
@@ -144,7 +159,8 @@ def main():
         bundle = temporary / bundle_name
         run(
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
-            "--name", CLI, "--collect-data", "cli_anything.tele2drive",
+            "--name", CLI, "--collect-data", "cli_anything.tele2drive", "--copy-metadata", CLI,
+            *signing_arguments,
             "--distpath", str(bundle), "--workpath", str(temporary / "pyinstaller"),
             "--specpath", str(temporary),
             str(ROOT / "agent-harness" / "cli_anything" / "tele2drive" / "__main__.py"),
@@ -165,7 +181,15 @@ def main():
         shutil.copy2(ROOT / "agent-harness" / "cli_anything" / "tele2drive" / "README.md", bundle / "README.md")
 
         launch = bundle / (CLI + (".exe" if node_platform == "win32" else ""))
-        smoke(launch)
+        if options.production_signing:
+            if node_platform == "darwin":
+                from release_macos_signing import sign_cli
+
+                sign_cli(bundle, launch, temporary)
+            else:
+                run("pwsh", "-NoProfile", "-NonInteractive", "-File", str(ROOT / "build" / "sign-windows.ps1"),
+                    "-Artifact", str(launch))
+        smoke(launch, expected_version)
         archive_format = "zip" if node_platform == "win32" else "gztar"
         archive_path = shutil.make_archive(
             str(release / bundle_name), archive_format, root_dir=temporary, base_dir=bundle_name

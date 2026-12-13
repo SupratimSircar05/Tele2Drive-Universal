@@ -3,6 +3,7 @@ const { app, BrowserWindow, clipboard, ipcMain, Tray, Menu, shell, safeStorage, 
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { pathToFileURL } = require('node:url');
 const { Engine } = require('./src/engine');
 const { INSTALL_COMMAND } = require('./src/mount-setup');
 const { validarChave } = require('./src/telegram');
@@ -14,6 +15,8 @@ const APP_ID = 'io.github.supratimsircar05.tele2driveuniversal';
 const WINDOWS = process.platform === 'win32';
 const MAC = process.platform === 'darwin';
 const VARIANTE = require('./package.json').variant || 'public';
+const rendererURL = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
+const telegramSetupURL = 'https://my.telegram.org/';
 
 // Keep the fork's profile separate from upstream, including the portable ZIP.
 app.setName(PRODUCT);
@@ -144,7 +147,9 @@ let activeBackup = null;
 let backupState = null;
 let sessionChanging = false;
 
-function send(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch, data); }
+function send(ch, data) {
+  if (win && !win.isDestroyed() && win.webContents.mainFrame.url === rendererURL) win.webContents.send(ch, data);
+}
 
 function stateForRenderer(s = engine.state()) {
   return { ...s, webdav: s.webdav ? { url: s.webdav.url } : null, backupState, variante: VARIANTE, versao: app.getVersion() };
@@ -160,13 +165,15 @@ function createWindow() {
     show: !tray || !process.argv.includes('--oculto'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // This window uses native IPC for desktop actions and needs no browser permissions.
+  win.webContents.session.setPermissionCheckHandler(() => false);
+  win.webContents.session.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
+  win.webContents.on('will-frame-navigate', (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const link = new URL(url);
-    if (link.protocol === 'https:' && link.hostname === 'my.telegram.org') shell.openExternal(url).catch(() => {});
+    if (url === telegramSetupURL) shell.openExternal(telegramSetupURL).catch(() => {});
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.loadURL(rendererURL);
   win.on('focus', () => { if (MAC && engine) engine.refreshMountSetup(); });
   if (process.env.TELEDISCO_SHOT && !app.isPackaged) { // dev only: save a screenshot and exit
     win.webContents.on('did-finish-load', () => setTimeout(async () => {
@@ -368,12 +375,19 @@ app.on('activate', showWindow);
 app.on('before-quit', (e) => { if (!quitting) { e.preventDefault(); quitApp(); } });
 
 // ---------- IPC (só invoke; o renderer não tem Node) ----------
-const wrap = (fn) => async (_e, ...args) => {
+function isAppRenderer(event) {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
+  const frame = event.senderFrame;
+  return frame?.parent === null && frame.url === rendererURL;
+}
+
+const wrap = (fn) => async (event, ...args) => {
+  if (!isAppRenderer(event)) return { ok: false, error: 'This action is only available from the Tele2Drive window.' };
   try { return { ok: true, data: await fn(...args) }; }
   catch (e) { const m = traduz(e); if (engine) engine.log('Error:', m); return { ok: false, error: m }; }
 };
 const backupIpc = (fn) => async (event, request) => {
-  if (event.sender !== win?.webContents || !event.senderFrame || event.senderFrame.parent !== null) {
+  if (!isAppRenderer(event)) {
     return { ok: false, error: 'This action is available from the Backups screen.' };
   }
   try { return { ok: true, data: await fn(request) }; }

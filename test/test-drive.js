@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const assert = require('assert');
 const http = require('http');
 const { execFile } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 const { promisify } = require('node:util');
 const { IndexStore } = require('../src/index-store');
 const { DriveServer } = require('../src/webdav');
@@ -102,6 +103,82 @@ async function testMacFsKitErrorPriority(base) {
   console.log('OK: FSKit retry remains available, with friendly messages and original diagnostics for specific approval and generic startup failures');
 }
 
+async function testDetachedFsKitUnmount(base) {
+  if (process.platform === 'win32') return;
+
+  function childProcess(killAllowed = true) {
+    const child = new EventEmitter();
+    child.pid = 1234;
+    child.signals = [];
+    child.destroyedPipes = 0;
+    child.stdout = { destroy: () => { child.destroyedPipes++; } };
+    child.stderr = { destroy: () => { child.destroyedPipes++; } };
+    child.unref = () => { child.unreferenced = true; };
+    child.kill = (signal) => {
+      child.signals.push(signal);
+      if (!killAllowed && signal === 'SIGKILL') { child.emit('error', new Error('fixture signal denied')); return false; }
+      return true;
+    };
+    return child;
+  }
+
+  async function mountFixture(name, { cache = false, killAllowed = true } = {}) {
+    const target = path.join(base, name);
+    await fsp.mkdir(target);
+    const before = await fsp.lstat(target, { bigint: true });
+    const mounter = new Mounter({ cacheDir: path.join(base, 'fs-kit-test-cache') });
+    const child = childProcess(killAllowed);
+    const errors = [];
+    const waits = [];
+    mounter._watchProcess(child, (error) => errors.push(error.message));
+    mounter.path = target;
+    mounter.mode = 'rclone';
+    if (!cache) mounter.directMountDirectory = { target, before };
+    mounter._waitForExit = async (_stopped, ms) => { waits.push(ms); return false; };
+    return { mounter, child, target, errors, waits };
+  }
+
+  const detached = await mountFixture('detached FSKit mount');
+  const firstStop = detached.mounter.unmount();
+  const secondStop = detached.mounter.unmount();
+  await assert.rejects(detached.mounter.mount({}), /already stopping/);
+  await Promise.all([firstStop, secondStop]);
+  assert.deepStrictEqual(detached.waits, [7000, 2000]);
+  assert.deepStrictEqual(detached.child.signals, ['SIGINT', 'SIGKILL']);
+  assert.strictEqual(detached.mounter.mounted, null);
+  assert.strictEqual(detached.mounter.proc, null);
+  assert.strictEqual(detached.child.destroyedPipes, 2);
+  assert.strictEqual(detached.child.unreferenced, true);
+
+  const next = childProcess();
+  let unexpected = 0;
+  detached.mounter.onUnexpectedExit = () => { unexpected++; };
+  detached.mounter._watchProcess(next, (error) => { throw error; });
+  detached.mounter.path = detached.target;
+  detached.child.emit('close', 0);
+  await Promise.resolve();
+  assert.strictEqual(detached.mounter.proc, next);
+  assert.strictEqual(detached.mounter.path, detached.target);
+  assert.strictEqual(unexpected, 0);
+  next.emit('close', 0);
+  await Promise.resolve();
+
+  const attached = await mountFixture('still attached FSKit mount');
+  await fsp.rename(attached.target, attached.target + ' underlying');
+  await fsp.mkdir(attached.target);
+  const cached = await mountFixture('cached FSKit mount', { cache: true });
+  const signalDenied = await mountFixture('undelivered FSKit signal', { killAllowed: false });
+  for (const fixture of [attached, cached, signalDenied]) {
+    await assert.rejects(fixture.mounter.unmount(), /rclone did not exit/);
+    assert.strictEqual(fixture.mounter.mounted.path, fixture.target);
+    assert.strictEqual(fixture.mounter.proc, fixture.child);
+    assert.strictEqual(fixture.child.destroyedPipes, 0);
+    fixture.child.emit('close', 0);
+  }
+  assert.deepStrictEqual(signalDenied.errors, ['fixture signal denied']);
+  console.log('OK: direct FSKit recovers after the original directory returns and termination is sent; cached and attached mounts stay guarded');
+}
+
 (async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'teledisco-test-'));
   const index = new IndexStore(path.join(base, 'indice.json'));
@@ -114,6 +191,7 @@ async function testMacFsKitErrorPriority(base) {
   try {
     testManagedMountTools(base);
     await testMacFsKitErrorPriority(base);
+    await testDetachedFsKitUnmount(base);
     // 1) testes HTTP diretos
     const H = { Authorization: `Bearer ${token}` };
     let r = await fetch(`http://127.0.0.1:${port}/`, { method: 'PROPFIND', headers: { ...H, Depth: '1' } });

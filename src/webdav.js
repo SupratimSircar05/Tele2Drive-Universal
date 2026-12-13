@@ -296,14 +296,14 @@ class DriveServer {
         const i = parts.length;
         const caption = chave ? '🔒 Tele2Drive (encrypted file)' : `📁 ${p}${nPartes > 1 || (nPartes === null && i > 0) ? ` (part ${i + 1}${nPartes ? '/' + nPartes : ''})` : ''}`;
         const r = await envio.concluir(caption);
-        enviadoAntes += r.size;
         const x = ref ? { msgId: r.msgId, size: r.size, chat: ref, dono: true } : { msgId: r.msgId, size: r.size };
         if (r.cx) x.cx = r.cx;
         parts.push(x);
         envio = null;
+        if (r.size !== noEnvio) throw new Error(`Incomplete upload part (${r.size} of ${noEnvio} bytes)`);
+        enviadoAntes += r.size;
+        if (req.aborted || res.destroyed) throw new Error('Upload cancelled');
       };
-      let fim = false;
-      req.on('aborted', () => { fim = true; });
       for await (let chunk of req) {
         while (chunk.length) {
           if (!envio) abrir();
@@ -314,7 +314,7 @@ class DriveServer {
           if (noEnvio >= PART_SIZE) await fechar();
         }
       }
-      if (fim || req.aborted) throw new Error('Upload cancelled');
+      if (req.aborted || res.destroyed || !req.complete) throw new Error('Upload cancelled');
       if (envio && noEnvio > 0) await fechar();
       const recebido = parts.reduce((a, x) => a + x.size, 0);
       if (total !== null && recebido !== total) throw new Error(`Incomplete upload (${recebido} of ${total} bytes)`);

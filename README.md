@@ -22,7 +22,7 @@ Rerun the same command to repair missing files or update. The installer checks e
 
 Open **Tele2Drive Universal** from Start on Windows, your home **Applications** folder on macOS, or your application menu on Linux. Use `cli-anything-tele2drive` in a new terminal on Windows. On macOS and Linux, add `~/.local/bin` to PATH if your shell does not already include it. The installer prints the exact paths to both apps.
 
-The command picks the latest stable release, or the newest prerelease while there is no stable release. Append `--version TAG` to select a specific release, or `--skip-mount-tools` to install the apps for WebDAV access. A custom `--prefix "./Tele2Drive"` keeps the app and rclone in that directory. Add `--with-system-driver` to set up the system driver for a custom prefix.
+Fresh installs prefer the latest stable release and use the latest prerelease when a stable release is unavailable. Rerunning the installer updates forward from the installed version. Stable installations follow the stable channel. Append `--version TAG` to select a specific release, or `--skip-mount-tools` to install the apps for WebDAV access. A custom `--prefix "./Tele2Drive"` keeps the app and rclone in that directory. Add `--with-system-driver` to set up the system driver for a custom prefix.
 
 ### Download manually
 
@@ -36,7 +36,7 @@ Each platform has separate **x64** and **arm64** downloads. Choose x64 for Intel
 
 Keep the standalone CLI executable and its adjacent `backend` folder together. Add the extracted folder to your PATH to run the command from anywhere. The AppImage may need the distribution's AppImage FUSE support. Use the GUI tarball on systems where the AppImage cannot start.
 
-These beta packages are unsigned or ad-hoc signed. Windows or macOS may ask you to allow the app before it can start. Compare the asset's SHA-256 with `SHA256SUMS` on the release page before opening it.
+Prerelease packages can be unsigned or ad-hoc signed. Windows or macOS may ask you to allow them before they can start. Stable Windows and macOS packages carry platform signatures. Compare any download's SHA-256 with `SHA256SUMS` on its release page.
 
 ## Connect Telegram
 
@@ -100,7 +100,7 @@ File backups preserve regular file contents and folder structure. They skip symb
 - The app keeps the existing **Tele2Drive** Telegram channel and index format. Sign in with the same Telegram account to restore its index. The desktop app and CLI have separate local profiles and sign in independently.
 - The app can import media from conversations you select. It can stream large files in parts, encrypt new uploads, and use an optional disk cache for editing files on a mount. Let pending cached uploads finish before you exit or disconnect.
 - Use a private local profile directory. The GUI uses the OS credential store when available. Its fallback encrypts credentials with a random key protected by local file permissions. The CLI encrypts its profile with a password you choose.
-- Telegram account, rate, and service limits still apply. This is a beta. Keep an independent copy of files you cannot replace.
+- Telegram account, rate, and service limits still apply. Keep an independent copy of files you cannot replace.
 
 ## Build or run from source
 
@@ -120,7 +120,7 @@ python -m pip install -e ./agent-harness
 cli-anything-tele2drive --version
 ```
 
-Run `npm test` for the storage and WebDAV suite, `npm run test:ui` for the Electron smoke tests, and `npm run dist` for the GUI package on the current platform. The [build notes](PROJECT-NOTES.md) cover release checks.
+Run `npm test` for the storage and WebDAV suite, `npm run test:ui` for the Electron smoke tests, and `npm run dist` for the GUI package on the current platform. See the [build notes](PROJECT-NOTES.md) and [release guide](RELEASING.md) for packaging and signing.
 
 ## Credits and license
 

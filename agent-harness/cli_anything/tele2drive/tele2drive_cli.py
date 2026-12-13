@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPException
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,10 @@ from cli_anything.tele2drive.core.webdav import Connection, WebDAV, remote_path,
 from cli_anything.tele2drive.utils.repl_skin import ReplSkin
 from cli_anything.tele2drive.utils.tele2drive_backend import Backend, BackendError, find_backend
 
-VERSION = Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip()
+try:
+    VERSION = version("cli-anything-tele2drive")
+except PackageNotFoundError:
+    VERSION = Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip()
 
 
 @dataclass

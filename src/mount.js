@@ -29,6 +29,17 @@ async function freeLetters(skip) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function waitWithin(operation, ms, fallback) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise((resolve) => { timer = setTimeout(resolve, ms, fallback); })]);
+  } finally { clearTimeout(timer); }
+}
+
+function readMountStat(target) {
+  return fs.promises.lstat(target, { bigint: true }).catch(() => null);
+}
+
 async function prepareDirectory(destination, protectedDirs) {
   if (typeof destination !== 'string' || !path.isAbsolute(destination)) {
     throw new Error('Choose an absolute path to an empty mount folder.');
@@ -40,7 +51,7 @@ async function prepareDirectory(destination, protectedDirs) {
     if (contains(target, dir) || contains(dir, target)) throw new Error('Choose a mount folder outside the profile and cache.');
   }
   await fsp.mkdir(target, { recursive: true });
-  const before = await fsp.lstat(target);
+  const before = await fsp.lstat(target, { bigint: true });
   if (!before.isDirectory() || before.isSymbolicLink()) throw new Error('Choose a real mount folder.');
   const realTarget = await fsp.realpath(target);
   for (const dir of protectedDirs) {
@@ -102,6 +113,8 @@ class Mounter {
     this.letter = null;
     this.path = null;
     this.starting = null;
+    this.unmounting = null;
+    this.directMountDirectory = null;
     this.setup = null;
     this.setupChecked = 0;
     this.setupError = null;
@@ -127,6 +140,7 @@ class Mounter {
   }
 
   async mount(options) {
+    if (this.unmounting) throw new Error('A mount is already stopping.');
     if (this.mounted) return this.mounted;
     if (this.starting || this.proc) throw new Error('A mount is already starting or stopping.');
     const start = { cancelled: false };
@@ -201,23 +215,9 @@ class Mounter {
         RCLONE_WEBDAV_BEARER_TOKEN: token,
       },
     });
-    this.proc = proc;
     let lastError = '';
     let approvalError = '';
     let initError = '';
-    const finished = new Promise((resolve) => {
-      proc.once('error', (error) => { lastError = error.message; resolve(); });
-      proc.once('close', resolve);
-    });
-    this.stopped = finished;
-    let exited = false;
-    finished.then((code) => {
-      exited = true;
-      if (this.proc !== proc) return;
-      const wasMounted = !!this.path;
-      this.proc = null; this.path = null; this.mode = null; this.letter = null;
-      if (wasMounted && this.stopping !== proc && this.onUnexpectedExit) this.onUnexpectedExit(code);
-    });
     const noise = /can't change size without --vfs-cache-mode|is recommended for this remote|symlinks not supported|have no hashes in common/i;
     const logLine = (value) => {
       const line = value.trim().split(token).join('[redacted]');
@@ -229,6 +229,9 @@ class Mounter {
       }
       this.log('[rclone]', line);
     };
+    const finished = this._watchProcess(proc, (error) => logLine(error.message));
+    let exited = false;
+    finished.then(() => { exited = true; });
     for (const output of [proc.stdout, proc.stderr]) {
       let pending = '';
       output.setEncoding('utf8');
@@ -242,10 +245,17 @@ class Mounter {
     const timeout = Date.now() + 30000;
     try {
       while (Date.now() < timeout && !exited && !start.cancelled) {
-        const ready = isWindows ? await driveExists(letter) : await fs.promises.lstat(target)
-          .then((current) => current.dev !== before.dev || current.ino !== before.ino, () => false);
+        let ready;
+        if (isWindows) ready = await driveExists(letter);
+        else {
+          const probe = Promise.race([readMountStat(target), finished.then(() => null)]);
+          const current = await waitWithin(probe, Math.max(0, timeout - Date.now()), null);
+          ready = current && (current.dev !== before.dev || current.ino !== before.ino);
+        }
         if (ready && !exited && !start.cancelled) {
           this.mode = 'rclone'; this.letter = isWindows ? letter : null; this.path = target;
+          // A cached mount must wait for the worker to close, even after detaching.
+          if (setup.driver.backend === 'fskit' && !comCache && before) this.directMountDirectory = { target, before };
           this.verifiedBackend = setup.driver.backend;
           return this.mounted;
         }
@@ -269,27 +279,75 @@ class Mounter {
     }
   }
 
+  _clearMount(proc) {
+    if (this.proc !== proc) return false;
+    this.proc = null;
+    this.stopped = null;
+    this.path = null;
+    this.mode = null;
+    this.letter = null;
+    this.directMountDirectory = null;
+    return true;
+  }
+
+  _watchProcess(proc, onError) {
+    this.proc = proc;
+    const stopped = new Promise((resolve) => {
+      proc.on('error', (error) => {
+        onError(error);
+        // A failed signal can emit an error while the child is still alive.
+        if (proc.pid === undefined) resolve();
+      });
+      proc.once('close', resolve);
+    });
+    this.stopped = stopped;
+    stopped.then((code) => {
+      const wasMounted = !!this.path;
+      if (this._clearMount(proc) && wasMounted && this.stopping !== proc && this.onUnexpectedExit) this.onUnexpectedExit(code);
+    });
+    return stopped;
+  }
+
+  _waitForExit(stopped, ms) { return waitWithin(stopped.then(() => true), ms, false); }
+
   async unmount() {
     if (this.starting) this.starting.cancelled = true;
+    if (this.unmounting) return this.unmounting;
     const proc = this.proc;
-    const stopped = this.stopped;
     if (!proc) return;
-    // rclone handles SIGINT by detaching the FUSE mount on POSIX.
+    this.unmounting = this._stopMount(proc, this.stopped).finally(() => { this.unmounting = null; });
+    return this.unmounting;
+  }
+
+  async _stopMount(proc, stopped) {
     this.stopping = proc;
-    try { proc.kill(isWindows ? 'SIGTERM' : 'SIGINT'); } catch {}
-    let timer;
-    const done = await Promise.race([stopped.then(() => true), new Promise((resolve) => {
-      timer = setTimeout(resolve, 7000, false);
-    })]);
-    clearTimeout(timer);
-    if (!done) {
-      try { proc.kill('SIGKILL'); } catch {}
-      let forcedTimer;
-      await Promise.race([stopped, new Promise((resolve) => { forcedTimer = setTimeout(resolve, 2000); })]);
-      clearTimeout(forcedTimer);
+    try {
+      // rclone handles SIGINT by detaching the FUSE mount on POSIX.
+      try { proc.kill(isWindows ? 'SIGTERM' : 'SIGINT'); } catch {}
+      if (await this._waitForExit(stopped, 7000)) return;
+      let forceDelivered = false;
+      try { forceDelivered = proc.kill('SIGKILL'); } catch {}
+      if (await this._waitForExit(stopped, 2000) || this.proc !== proc) return;
+
+      const directory = this.directMountDirectory;
+      if (directory && (forceDelivered || proc.exitCode != null || proc.signalCode != null)) {
+        const probe = Promise.race([readMountStat(directory.target), stopped.then(() => null)]);
+        const current = await waitWithin(probe, 1500, null);
+        if (this.proc !== proc) return;
+        const original = directory.before;
+        if (current?.isDirectory() && current.dev === original.dev && current.ino === original.ino && this._clearMount(proc)) {
+          // The original directory is visible again and the old process cannot run new writes.
+          proc.stdout?.destroy();
+          proc.stderr?.destroy();
+          proc.unref();
+          this.log('The filesystem is detached. rclone is still closing in macOS.');
+          return;
+        }
+      }
+      throw new Error('rclone did not exit. Close programs using the mount and retry.');
+    } finally {
+      if (this.stopping === proc) this.stopping = null;
     }
-    if (this.stopping === proc) this.stopping = null;
-    if (this.proc === proc) throw new Error('rclone did not exit. Close programs using the mount and retry.');
   }
 }
 

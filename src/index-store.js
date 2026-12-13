@@ -48,14 +48,22 @@ class IndexStore {
   }
 
   fromJSON(data) {
-    this._reset();
-    this.rev = data.rev || 0;
-    this.meta = data.meta && typeof data.meta === 'object' ? data.meta : {};
+    // Build the candidate in isolation so a broken remote tree cannot clear
+    // the live drive. Keep the existing maps for callers that hold references.
+    const candidate = new IndexStore(this.file);
+    candidate.rev = data.rev || 0;
+    candidate.meta = data.meta && typeof data.meta === 'object' ? structuredClone(data.meta) : {};
     const list = (data.nodes || []).slice().sort((a, b) => a.path.length - b.path.length);
     for (const n of list) {
       if (n.path === '/') continue;
-      this._insert(n);
+      candidate._insert(n);
     }
+    this.nodes.clear();
+    this.children.clear();
+    for (const [key, node] of candidate.nodes) this.nodes.set(key, node);
+    for (const [key, children] of candidate.children) this.children.set(key, children);
+    this.rev = candidate.rev;
+    this.meta = candidate.meta;
   }
 
   toJSON() {
@@ -87,8 +95,10 @@ class IndexStore {
     const k = keyOf(node.path);
     const pk = keyOf(parentOf(node.path));
     if (!this.nodes.has(pk)) this.mkdirp(parentOf(node.path), true);
+    const siblings = this.children.get(pk);
+    if (!siblings) throw new Error('The drive index contains a file in place of a parent folder.');
     this.nodes.set(k, node);
-    this.children.get(pk).add(k);
+    siblings.add(k);
     if (node.type === 'dir' && !this.children.has(k)) this.children.set(k, new Set());
   }
 

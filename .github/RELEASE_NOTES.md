@@ -1,4 +1,4 @@
-This beta improves mount recovery on macOS. The desktop app can open System Settings, and both the desktop app and CLI explain what to check when an FSKit mount stops during startup. In System Settings, use **Extensions → By Category → File System Extensions** to enable **macFUSE** and **macFUSE (local)**.
+This release candidate fixes stale mount state after macOS detaches an FSKit drive. It also hardens backup cancellation and index publishing, protects account data when switching Telegram accounts, and verifies that the packaged CLI reports the matching version.
 
 The installer sets up native mounting on Windows, macOS, and Linux. Rerun the same command to repair or update individual components while keeping your existing profiles, keys, and drive data.
 
@@ -12,7 +12,7 @@ Choose the files for your operating system and architecture. **x64** is for Inte
 | macOS | DMG | CLI tar.gz |
 | Linux | AppImage or GUI tar.gz | CLI tar.gz |
 
-Extract the whole CLI archive and keep its `backend` directory next to the executable. Check the download against `SHA256SUMS`. The desktop beta uses unsigned Windows and Linux packages and ad-hoc signed macOS packages.
+Extract the whole CLI archive and keep its `backend` directory next to the executable. Check the download against `SHA256SUMS`. The Windows and Linux candidate packages are unsigned, and the macOS candidate is ad-hoc signed. Developer ID notarization and Windows Authenticode signing are part of the stable release workflow.
 
 ## Back up and restore
 

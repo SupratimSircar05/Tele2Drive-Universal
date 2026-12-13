@@ -5,6 +5,7 @@ on:
     paths:
       - install.py
       - .github/workflows/installer.yml
+      - test/test_install_release.py
       - test/verify-installer.py
   workflow_dispatch:
     inputs:
@@ -51,6 +52,8 @@ jobs:
         with:
           python-version: "3.13"
           architecture: ${{ matrix.arch }}
+      - name: Verify release selection and signature checks
+        run: python test/test_install_release.py
       - name: Verify installation, repair, data protection and rollback
         env:
           INSTALL_TEST_ROOT: ${{ runner.temp }}

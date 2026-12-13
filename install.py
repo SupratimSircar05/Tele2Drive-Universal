@@ -25,7 +25,8 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 import zipfile
 from xml.etree import ElementTree
@@ -38,6 +39,21 @@ SLUG = "tele2drive-universal"
 RELEASES = f"https://github.com/{REPO}/releases"
 VERSION = re.compile(r"v\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)?")
 TARGETS = {"Windows": ("windows", "zip", "zip"), "Darwin": ("macos", "dmg", "tar.gz"), "Linux": ("linux", "tar.gz", "tar.gz")}
+
+
+def require_https(url):
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+        raise ValueError("The download URL must use HTTPS without credentials.")
+
+
+class HTTPSRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, location):
+        require_https(location)
+        return super().redirect_request(request, response, code, message, headers, location)
+
+
+DOWNLOAD_OPENER = build_opener(HTTPSRedirectHandler())
 
 
 def host_arch(system):
@@ -69,9 +85,10 @@ def host_arch(system):
 
 
 def github_request(url, path):
+    require_https(url)
     try:
         request = Request(url, headers={"User-Agent": "Tele2Drive-Universal-Installer"})
-        with urlopen(request, timeout=60) as response, path.open("wb") as output:
+        with DOWNLOAD_OPENER.open(request, timeout=60) as response, path.open("wb") as output:
             shutil.copyfileobj(response, output)
     except URLError as error:
         if not isinstance(error.reason, ssl.SSLCertVerificationError):
@@ -93,7 +110,15 @@ def github_request(url, path):
             raise OSError(f"Could not download {url}: {transfer.stderr.strip()}") from error
 
 
-def select_release(version, directory):
+def release_order(tag):
+    core, _, prerelease = tag[1:].partition("-")
+    numbers = tuple(map(int, core.split(".")))
+    identifiers = tuple((0, int(part)) if part.isdecimal() else (1, part)
+                        for part in prerelease.split(".") if part)
+    return numbers, not prerelease, identifiers
+
+
+def select_release(version, directory, installed=""):
     if version:
         tags = [version]
     else:
@@ -102,7 +127,13 @@ def select_release(version, directory):
         links = ElementTree.parse(feed).findall("./{*}entry/{*}link")
         prefix = RELEASES + "/tag/"
         tags = [link.get("href", "").removeprefix(prefix) for link in links if link.get("href", "").startswith(prefix)]
-        tags = sorted({tag: None for tag in tags if VERSION.fullmatch(tag)}, key=lambda tag: "-" in tag)
+        tags = {tag for tag in tags if VERSION.fullmatch(tag)}
+        if VERSION.fullmatch(installed):
+            # Keep default updates on the stable channel once the user has a stable release.
+            tags.add(installed)
+            tags = {tag for tag in tags if release_order(tag) >= release_order(installed)
+                    and ("-" in installed or "-" not in tag)}
+        tags = sorted(tags, key=lambda tag: ("-" not in tag, release_order(tag)), reverse=True)
     # GitHub's Atom feed also lists tags that have never had a published release.
     manifest = directory / "SHA256SUMS"
     for tag in tags:
@@ -111,6 +142,7 @@ def select_release(version, directory):
         except HTTPError as error:
             if version or error.code != 404:
                 raise
+            error.close()
         else:
             return tag, manifest
     raise ValueError("No published Tele2Drive Universal release with a checksum manifest was found.")
@@ -265,8 +297,60 @@ def read_checksums(path):
     for line in path.read_text(encoding="utf-8").splitlines():
         parts = line.split(maxsplit=1)
         if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
-            result[parts[1].lstrip("*")] = parts[0]
+            filename = parts[1].lstrip("*")
+            if filename in result:
+                raise ValueError(f"The release contains multiple checksums for {filename}.")
+            result[filename] = parts[0]
     return result
+
+
+def release_signers(tag, checksums, scratch):
+    if "-" in tag:
+        return None
+    expected = checksums.get("SIGNING.json")
+    if not expected:
+        raise ValueError("The stable release is missing its signing information.")
+    metadata = read_json(download_asset(tag, "SIGNING.json", scratch, expected))
+    try:
+        team_id = metadata["macos"]["team_id"]
+        publisher = metadata["windows"]["publisher"]
+        if (metadata["schema"] != 1 or not re.fullmatch(r"[A-Z0-9]{10}", team_id)
+                or not isinstance(publisher, str) or not publisher.strip()
+                or len(publisher) > 512 or not publisher.isprintable()):
+            raise ValueError("The stable release has invalid signing information.")
+    except (KeyError, TypeError) as error:
+        raise ValueError("The stable release has invalid signing information.") from error
+    return team_id, publisher
+
+
+def verify_stable_program(directory, kind, system, signers):
+    if not signers or system == "Linux":
+        return
+    team_id, publisher = signers
+    program = directory / (app_path(system) if kind == "gui" else cli_path(system))
+    if system == "Darwin":
+        developer_id = (
+            'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+            f'and certificate leaf[subject.OU] = "{team_id}"'
+        )
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
+                        developer_id, str(program)], check=True, timeout=90)
+        if kind == "gui":
+            subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "execute", str(program)],
+                           check=True, timeout=90)
+        return
+
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run([
+        str(powershell), "-NoProfile", "-NonInteractive", "-Command",
+        "$ErrorActionPreference='Stop'; "
+        "$sig=Get-AuthenticodeSignature -LiteralPath $env:T2D_SIGNED_PROGRAM; "
+        "if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or -not $sig.TimeStamperCertificate) "
+        "{ throw 'The program does not have a valid timestamped Authenticode signature.' }; "
+        "$publisher=$sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false); "
+        "if ($publisher -cne $env:T2D_EXPECTED_PUBLISHER) { throw 'The signing publisher does not match the release.' }",
+    ], env={**os.environ, "T2D_SIGNED_PROGRAM": str(program),
+            "T2D_EXPECTED_PUBLISHER": publisher}, check=True, timeout=90)
 
 
 def ensure_program_directory(directory):
@@ -290,6 +374,7 @@ def protect_data(directory, installed, baseline):
 def program_changes(current, previous, target, tag, system, formats, checksums, scratch):
     changes = {}
     components = {}
+    signers = release_signers(tag, checksums, scratch)
     for kind, extension in formats.items():
         bundle_name = f"Tele2Drive-Universal-{kind.upper()}-{tag}-{target}"
         asset = f"{bundle_name}.{extension}"
@@ -320,6 +405,7 @@ def program_changes(current, previous, target, tag, system, formats, checksums, 
             inner = unpacked / bundle_name
             (inner if inner.is_dir() else unpacked).replace(destination)
         validate_component(destination, kind, system)
+        verify_stable_program(destination, kind, system, signers)
         inventory = file_inventory(destination)
         protect_data(location, files, record.get("files") or inventory)
         changes[kind] = destination
@@ -414,7 +500,9 @@ def install_programs(prefix, system, version, arch, scratch):
     installed = marker.read_text(encoding="utf-8") if marker.is_file() else ""
     if current.exists() and any(current.iterdir()) and not installed.startswith(REPO + "\n"):
         raise ValueError(f"An unrelated installation already occupies {current}. Choose another --prefix.")
-    tag, checksum_file = select_release(version, scratch)
+    installed_parts = installed.splitlines()
+    installed_tag = installed_parts[1] if len(installed_parts) >= 2 else ""
+    tag, checksum_file = select_release(version, scratch, installed_tag)
     identity = f"{REPO}\n{tag}\n{target}\n"
     state = read_json(current / ".install-state.json")
     gui_profile = os.environ.get("TELE2DRIVE_GUI_PROFILE")
