@@ -52,6 +52,9 @@ def collect(platform, arch):
     gui, cli = names(platform, arch)
     for name in gui:
         source = DIST / name
+        if platform == "linux" and arch == "x64" and source.suffix == ".AppImage" and not source.exists():
+            # electron-builder uses the AppImage architecture label in its output filename.
+            source = DIST / name.replace("-linux-x64.AppImage", "-linux-x86_64.AppImage")
         verify_asset(source)
         shutil.copy2(source, release / name)
     verify_asset(release / cli)
