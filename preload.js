@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
   copiarWebDav: call('copiarWebDav'),
   copyMountSetupCommand: call('copyMountSetupCommand'),
   refreshMountSetup: call('refreshMountSetup'),
+  openMountSettings: call('openMountSettings'),
   abrirUnidade: call('abrirUnidade'),
   letras: call('letras'),
   backup: call('backup'),

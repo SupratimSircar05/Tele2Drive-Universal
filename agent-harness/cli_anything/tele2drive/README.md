@@ -59,7 +59,7 @@ Run backup commands using a signed-in CLI profile. Enter a separate backup passp
 
 ## Mount or serve
 
-Install [rclone](https://rclone.org/downloads/) plus the appropriate filesystem driver ([WinFsp](https://winfsp.dev/) on Windows, [macFUSE](https://macfuse.github.io/) on macOS, or FUSE 3 with `fusermount3` on Linux). Then run:
+Run the [one-command installer](https://github.com/SupratimSircar05/Tele2Drive-Universal#one-command) to set up rclone and the filesystem driver. Follow the [macOS approval steps](https://github.com/SupratimSircar05/Tele2Drive-Universal#mount-in-your-file-manager) if prompted. Then choose the command for your platform.
 
 | Platform | Command |
 |---|---|

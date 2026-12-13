@@ -167,6 +167,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.on('focus', () => { if (MAC && engine) engine.refreshMountSetup(); });
   if (process.env.TELEDISCO_SHOT && !app.isPackaged) { // dev only: save a screenshot and exit
     win.webContents.on('did-finish-load', () => setTimeout(async () => {
       if (process.env.TELEDISCO_SHOT_TAB) {
@@ -418,6 +419,11 @@ ipcMain.handle('copiarWebDav', wrap(async (field) => {
 }));
 ipcMain.handle('copyMountSetupCommand', wrap(() => { clipboard.writeText(INSTALL_COMMAND); return true; }));
 ipcMain.handle('refreshMountSetup', wrap(() => stateForRenderer(engine.refreshMountSetup())));
+ipcMain.handle('openMountSettings', wrap(async () => {
+  if (!MAC) throw new Error('File System Extensions settings are available on macOS.');
+  await shell.openExternal('x-apple.systempreferences:com.apple.LoginItems-Settings.extension');
+  return true;
+}));
 ipcMain.handle('letras', wrap(() => engine.refreshLetters()));
 ipcMain.handle('backup', wrap(() => engine.backupNow()));
 ipcMain.handle('chooseBackupPath', backupIpc(async (kind) => {

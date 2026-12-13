@@ -55,33 +55,40 @@ function mostrar(id) {
 function renderMountSetup(s) {
   const card = $('mountDependencies');
   const setup = s.mountSetup;
-  const approval = setup?.driver.status === 'approval-unverified';
-  const hidden = !setup || !!s.mounted || (setup.ready && !approval && !setup.error);
+  const approvalUnverified = setup?.driver.status === 'approval-unverified';
+  const hidden = !setup || !!s.mounted || (setup.ready && !approvalUnverified && !setup.error);
   card.classList.toggle('oculto', hidden);
   if (hidden) { delete card.dataset.status; return; }
 
   const override = setup.rclone.source === 'override' && !setup.rclone.path;
+  const fskit = setup.driver.backend === 'fskit';
   const missingDriver = setup.driver.status === 'missing';
   const blockedDevice = ['missing-device', 'access-denied'].includes(setup.driver.status);
+  const fskitSteps = 'Open System Settings → General → Login Items & Extensions → Extensions → By Category. Click the info button beside File System Extensions (FSKit Modules on some macOS versions). Turn on macFUSE and macFUSE (local), then click Done. The pane may be called Login Items.';
   let message;
   if (override) message = 'TELE2DRIVE_RCLONE does not point to an executable. Correct or remove that override, then reopen the app.';
   else if (!setup.rclone.path) message = missingDriver ? `rclone and ${setup.driver.name} are missing.` : 'rclone is missing.';
   else if (missingDriver) message = `${setup.driver.name} is missing. Respond to any operating system prompts when the installer sets it up.`;
   else if (setup.driver.status === 'missing-helper') message = 'Linux could not find the FUSE mount helper. Run the installer to check FUSE setup.';
   else if (blockedDevice) message = 'The app cannot use /dev/fuse. Check that the host exposes the device and allows your user to open it.';
-  else if (approval && setup.driver.backend === 'fskit') message = 'macFUSE is installed. If macOS asks for approval, enable macFUSE in System Settings → General → Login Items & Extensions under File System Extensions, then try mounting again.';
-  else if (approval) message = 'macFUSE is installed. If macOS blocks the mount, check System Settings → Privacy & Security for a macFUSE approval prompt and follow the on-screen instructions.';
+  else if (setup.errorKind === 'fskit-approval') message = `macOS reported that a macFUSE extension is off. ${fskitSteps}`;
+  else if (setup.errorKind === 'fskit-init') message = `The mount stopped before opening the drive. ${fskitSteps}`;
+  else if (approvalUnverified && fskit) message = `If mounting fails, check the macFUSE setting. ${fskitSteps}`;
+  else if (approvalUnverified) message = 'macFUSE is installed. If macOS blocks the mount, check System Settings → Privacy & Security for a macFUSE approval prompt and follow the on-screen instructions.';
   else if (!setup.ready) message = 'Native mounting is unavailable on this platform.';
+  else if (fskit) message = 'macFUSE (local) is enabled. Review the last error below and try mounting again.';
   else message = 'The last mount could not start. Check setup or run the installer to repair the mount tools.';
 
-  const canRepair = !override && setup.driver.status !== 'unsupported' && (!setup.ready || !!setup.error);
+  const canRepair = !override && setup.driver.status !== 'unsupported' && (!setup.rclone.path || (!fskit && (!setup.ready || !!setup.error)));
+  const showSettings = fskit && (approvalUnverified || !!setup.error);
   const status = `${setup.driver.status}/${setup.rclone.source}/${!!setup.error}`;
   if (card.dataset.status !== status) card.open = !setup.ready || !!setup.error;
   card.dataset.status = status;
-  $('mountSetupTitle').textContent = setup.error ? 'Mount recovery' : approval && setup.ready ? 'macFUSE approval' : 'Mount setup';
+  $('mountSetupTitle').textContent = setup.error ? 'Mount recovery' : setup.ready && approvalUnverified ? 'macFUSE approval' : 'Mount setup';
   $('mountSetupMessage').textContent = message;
   $('mountSetupError').textContent = setup.error || '';
   $('mountSetupError').classList.toggle('oculto', !setup.error);
+  $('btOpenMountSettings').classList.toggle('oculto', !showSettings);
   $('btCopyMountSetup').classList.toggle('oculto', !canRepair);
   $('mountSetupInstallerHint').classList.toggle('oculto', !canRepair);
 }
@@ -136,10 +143,11 @@ function render(s) {
   const m = s.mounted;
   if (!logado) mountFolderDraft = undefined;
   const hasMountTools = s.mountSetup?.ready;
+  const setupLabel = hasMountTools && s.mountSetup.driver.status === 'approval-unverified' ? 'macFUSE approval unverified' : '';
   const mountFolder = m?.path || mountFolderDraft || s.mountPath;
   $('disco').classList.toggle('montado', !!m);
   $('discoTitulo').textContent = m?.letter ? `Drive ${m.letter}:` : 'Drive';
-  $('discoSub').textContent = m ? 'Mounted' : mounting ? 'Mounting…' : hasMountTools ? 'Ready to mount' : 'Mount setup incomplete';
+  $('discoSub').textContent = m ? 'Mounted' : mounting ? 'Mounting…' : setupLabel || (hasMountTools ? 'Ready to mount' : 'Mount setup incomplete');
   $('pastaMontagem').textContent = mountFolder || '';
   $('pastaMontagem').classList.toggle('oculto', windows || !mountFolder);
   $('driveLetter').classList.toggle('oculto', !windows);
@@ -268,11 +276,13 @@ $('btCopiarWebDavPassword').onclick = async () => {
 $('btCopyMountSetup').onclick = async () => {
   if (await chamar($('btCopyMountSetup'), 'copyMountSetupCommand')) toast('Installer command copied.');
 };
+$('btOpenMountSettings').onclick = () => chamar($('btOpenMountSettings'), 'openMountSettings');
 $('btRefreshMountSetup').onclick = async () => {
   const state = await chamar($('btRefreshMountSetup'), 'refreshMountSetup');
   if (!state) return;
   render(state);
-  toast(state.mountSetup.ready ? 'Mount tools are available.' : 'Mount setup still needs attention.');
+  const approvalMessage = state.mountSetup.ready && state.mountSetup.driver.status === 'approval-unverified' ? 'Mount approval is still unverified.' : '';
+  toast(approvalMessage || (state.mountSetup.ready ? 'Mount tools are available.' : 'Mount setup still needs attention.'));
 };
 $('btAbrir').onclick = () => chamar($('btAbrir'), 'abrirUnidade');
 $('btOutraConta').onclick = () => { qrPedido = false; api.pararReconexao(); };

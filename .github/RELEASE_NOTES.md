@@ -1,4 +1,6 @@
-The Tele2Drive Universal installer now sets up native mounting on Windows, macOS, and Linux. Rerun the same command to repair or update individual components while keeping your existing profiles, keys, and drive data.
+This beta improves mount recovery on macOS. The desktop app can open System Settings, and both the desktop app and CLI explain what to check when an FSKit mount stops during startup. In System Settings, use **Extensions → By Category → File System Extensions** to enable **macFUSE** and **macFUSE (local)**.
+
+The installer sets up native mounting on Windows, macOS, and Linux. Rerun the same command to repair or update individual components while keeping your existing profiles, keys, and drive data.
 
 ## Download
 

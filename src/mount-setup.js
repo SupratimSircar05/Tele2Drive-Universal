@@ -11,6 +11,7 @@ const WINDOWS = process.platform === 'win32';
 const RCLONE_NAME = WINDOWS ? 'rclone.exe' : 'rclone';
 const SYSTEM_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin', '/usr/bin', '/bin'];
 const MACFUSE = '/Library/Filesystems/macfuse.fs';
+const LOCAL_FSKIT_ID = 'io.macfuse.app.fsmodule.macfuse-local';
 
 function contains(directory, location) {
   const relative = path.relative(directory, location);
@@ -116,11 +117,15 @@ function canUseFsKit(darwinRelease = os.release()) {
   return major > 24 || (major === 24 && minor >= 4);
 }
 
+function isFsKitApprovalError(line) {
+  return /\b(?:macfuse|fskit|extension|module)\b.{0,160}\b(?:not enabled|disabled by the user)\b/i.test(line);
+}
+
 function macDriver() {
   const contents = path.join(MACFUSE, 'Contents');
   const resources = path.join(contents, 'Resources');
   const installed = fs.existsSync(path.join(contents, 'Info.plist')) && executable(path.join(resources, 'mount_macfuse'));
-  const localPlugin = path.join(resources, 'macfuse.app', 'Contents', 'Extensions', 'io.macfuse.app.fsmodule.macfuse-local.appex', 'Contents', 'Info.plist');
+  const localPlugin = path.join(resources, 'macfuse.app', 'Contents', 'Extensions', `${LOCAL_FSKIT_ID}.appex`, 'Contents', 'Info.plist');
   const fskit = installed && canUseFsKit() && fs.existsSync(localPlugin);
   return { name: 'macFUSE', status: installed ? 'approval-unverified' : 'missing', backend: fskit ? 'fskit' : 'kernel' };
 }
@@ -153,4 +158,4 @@ function inspectMountSetup(explicit, mountRoot) {
   return { ready, rclone, driver };
 }
 
-module.exports = { INSTALL_COMMAND, canUseFsKit, contains, installedRclone, inspectMountSetup, resolveRclone, winfspInstalled };
+module.exports = { INSTALL_COMMAND, canUseFsKit, contains, installedRclone, inspectMountSetup, isFsKitApprovalError, resolveRclone, winfspInstalled };

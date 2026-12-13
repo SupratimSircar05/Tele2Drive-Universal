@@ -871,15 +871,14 @@ def macfuse_receipt_version():
     return macfuse_version_tuple(plistlib.loads(receipt.stdout).get("pkg-version"))
 
 
-def macfuse_fskit_elected():
+def macfuse_fskit_registered():
     match = subprocess.run(
-        ["/usr/bin/pluginkit", "-m", "-i", MACFUSE_LOCAL_EXTENSION],
+        ["/usr/bin/pluginkit", "-m", "-vv", "-i", MACFUSE_LOCAL_EXTENSION],
         capture_output=True, text=True, check=False, timeout=15,
     )
-    return not match.returncode and any(
-        line.lstrip().startswith("+") and MACFUSE_LOCAL_EXTENSION in line
-        for line in match.stdout.splitlines()
-    )
+    return not match.returncode and f"Parent Bundle = {MACFUSE_APP}" in {
+        line.strip() for line in match.stdout.splitlines()
+    }
 
 
 def configure_macfuse_fskit():
@@ -887,20 +886,17 @@ def configure_macfuse_fskit():
         return "macFUSE is installed, but its local FSKit extension is missing. Repair macFUSE before mounting."
     if os.geteuid() == 0:
         return "macFUSE is installed. Run Tele2Drive as your signed-in macOS user so FSKit can register and activate."
-    if macfuse_fskit_elected():
-        return None
     # macFUSE versions before 5.6 can need explicit LaunchServices registration
-    # in the signed-in user's context. macOS controls extension approval.
-    registration = subprocess.run(
-        [MACFUSE_LSREGISTER, "-f", str(MACFUSE_APP)],
-        capture_output=True, text=True, check=False, timeout=30,
-    )
-    if registration.returncode == 0 and macfuse_fskit_elected():
-        return None
+    # in the signed-in user's context. Registration does not verify FSKit approval.
+    if not macfuse_fskit_registered():
+        subprocess.run(
+            [MACFUSE_LSREGISTER, "-f", str(MACFUSE_APP)],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
     return (
-        "macFUSE FSKit files are installed. If macOS requests activation, enable macFUSE (Local) "
-        "in System Settings > General > Login Items & Extensions > File System Extensions, then "
-        "retry the mount. FSKit uses the standard macOS security policy."
+        "macFUSE is installed. If mounting requests approval, open System Settings > General > "
+        "Login Items & Extensions. Under Extensions > By Category, click the information button next to "
+        "File System Extensions, turn on macFUSE and macFUSE (local), and click Done. Then retry the mount."
     )
 
 

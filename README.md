@@ -67,7 +67,9 @@ Run the [one-command installer](#one-command) to set up native mounting. After s
 | macOS | [macFUSE](https://macfuse.github.io/), using FSKit on macOS 15.4 or later | Empty local folder, such as `~/Tele2Drive Universal` |
 | Linux | Your existing FUSE helper, or FUSE3 from your distribution’s package manager, with access to `/dev/fuse` | Empty local folder, such as `~/Tele2Drive Universal` |
 
-If the OS requests extension approval or a restart, finish that step and check the mount status again. Linux containers need their host to expose `/dev/fuse`. Advanced setups can still select a separate rclone executable with `TELE2DRIVE_RCLONE`.
+On macOS 15.4 or later, enable the macFUSE extensions if macOS prompts you or Tele2Drive reports that an FSKit extension is off. In **System Settings → General → Login Items & Extensions**, scroll to **Extensions**. Select **By Category** and click the information button next to **File System Extensions**. Turn on both **macFUSE** and **macFUSE (local)** and click **Done**. Some macOS versions label the pane **Login Items** or the category **FSKit Modules**. Return to Tele2Drive and click **Mount drive** again.
+
+If the OS requests a restart, restart before retrying the mount. Linux containers need their host to expose `/dev/fuse`. Advanced setups can still select a separate rclone executable with `TELE2DRIVE_RCLONE`.
 
 On the CLI, run `cli-anything-tele2drive mount T:` on Windows or `cli-anything-tele2drive mount "$HOME/Tele2Drive Universal"` on macOS or Linux. Keep it running for the duration of the mount and stop it with Ctrl+C. To use WebDAV without installing a driver, run `cli-anything-tele2drive serve` or use the desktop app's local WebDAV details.
 

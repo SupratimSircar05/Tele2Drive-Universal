@@ -13,7 +13,7 @@ const { promisify } = require('node:util');
 const { IndexStore } = require('../src/index-store');
 const { DriveServer } = require('../src/webdav');
 const { Mounter, freeLetters, findRclone } = require('../src/mount');
-const { INSTALL_COMMAND, canUseFsKit, installedRclone } = require('../src/mount-setup');
+const { INSTALL_COMMAND, canUseFsKit, installedRclone, isFsKitApprovalError } = require('../src/mount-setup');
 
 class FakeStorage {
   constructor(dir) { this.dir = dir; this.n = 1; this.uploads = 0; this.deleted = []; fs.mkdirSync(dir, { recursive: true }); }
@@ -75,6 +75,33 @@ function testManagedMountTools(base) {
   console.log('OK: installer-managed dependency lookup and receipt reuse for GUI and CLI, explicit override, and Apple backend version gate');
 }
 
+async function testMacFsKitErrorPriority(base) {
+  assert.ok(isFsKitApprovalError('macFUSE (local) is not enabled'));
+  assert.ok(!isFsKitApprovalError('mount stopped before calling Init: %!w(<nil>)'));
+  assert.ok(!isFsKitApprovalError('The VFS cache is not enabled'));
+  if (process.platform === 'win32') return;
+  const binary = path.join(base, 'rclone-mac-error-fixture');
+  const token = 'fixture-webdav-password';
+  const specific = 'macFUSE extension io.macfuse.app.fsmodule.macfuse is not enabled';
+  const generic = 'mount stopped before calling Init: %!w(<nil>)';
+  const script = `#!/bin/sh\nprintf '%s\\n' '${specific}' >&2\nprintf '%s\\n' '${generic}' >&2\nprintf '%s\\n' '${token}' >&2\nexit 1\n`;
+  fs.writeFileSync(binary, script, { mode: 0o700 });
+  const log = [];
+  const mounter = new Mounter({ cacheDir: path.join(base, 'error-cache'), log: (...args) => log.push(args.join(' ')) });
+  mounter.mountSetup = () => ({ ready: true, rclone: { path: binary }, driver: { status: 'approval-unverified', backend: 'fskit' } });
+  const options = { mountPath: path.join(base, 'failed mount'), port: 1234, token };
+  await assert.rejects(mounter.mount(options), /macOS reported that a macFUSE extension is off.+By Category.+File System Extensions.+FSKit Modules.+macFUSE and macFUSE \(local\).+Done/);
+  assert.strictEqual(mounter.setupError, specific);
+  assert.strictEqual(mounter.setupErrorKind, 'fskit-approval');
+  assert.ok(log.some((line) => line.includes(generic)));
+  assert.ok(log.some((line) => line.includes('[redacted]')) && log.every((line) => !line.includes(token)));
+  fs.writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' '${generic}' >&2\nexit 1\n`, { mode: 0o700 });
+  await assert.rejects(mounter.mount(options), /The mount stopped before opening the drive\..+By Category.+File System Extensions.+FSKit Modules.+macFUSE and macFUSE \(local\).+Done/);
+  assert.strictEqual(mounter.setupError, generic);
+  assert.strictEqual(mounter.setupErrorKind, 'fskit-init');
+  console.log('OK: FSKit retry remains available, with friendly messages and original diagnostics for specific approval and generic startup failures');
+}
+
 (async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'teledisco-test-'));
   const index = new IndexStore(path.join(base, 'indice.json'));
@@ -86,6 +113,7 @@ function testManagedMountTools(base) {
 
   try {
     testManagedMountTools(base);
+    await testMacFsKitErrorPriority(base);
     // 1) testes HTTP diretos
     const H = { Authorization: `Bearer ${token}` };
     let r = await fetch(`http://127.0.0.1:${port}/`, { method: 'PROPFIND', headers: { ...H, Depth: '1' } });

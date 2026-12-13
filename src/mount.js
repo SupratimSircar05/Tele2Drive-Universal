@@ -3,10 +3,11 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { contains, inspectMountSetup, resolveRclone, winfspInstalled } = require('./mount-setup');
+const { contains, inspectMountSetup, isFsKitApprovalError, resolveRclone, winfspInstalled } = require('./mount-setup');
 
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
+const fskitSettings = 'Open System Settings → General → Login Items & Extensions → Extensions → By Category. Click the info button beside File System Extensions (FSKit Modules on some macOS versions). Turn on macFUSE and macFUSE (local), then click Done. Try mounting again.';
 
 function findRclone(explicit, mountRoot) { return resolveRclone(explicit, mountRoot).path; }
 
@@ -104,6 +105,7 @@ class Mounter {
     this.setup = null;
     this.setupChecked = 0;
     this.setupError = null;
+    this.setupErrorKind = null;
     this.verifiedBackend = null;
   }
 
@@ -115,7 +117,7 @@ class Mounter {
     }
     const { driver, rclone, ready } = this.setup;
     const verified = driver.status === 'approval-unverified' && driver.backend === this.verifiedBackend;
-    return { ready, rclone, driver: verified ? { ...driver, status: 'ready' } : driver, error: this.setupError };
+    return { ready, rclone, driver: verified ? { ...driver, status: 'ready' } : driver, error: this.setupError, errorKind: this.setupErrorKind };
   }
 
   hasRclone() { return !!this.mountSetup().rclone.path; }
@@ -141,7 +143,6 @@ class Mounter {
       throw new Error('A running authenticated WebDAV server is required.');
     }
     const setup = this.mountSetup(true);
-    this.setupError = null;
     if (!setup.rclone.path) {
       throw new Error(setup.rclone.source === 'override'
         ? 'TELE2DRIVE_RCLONE does not name an executable. Correct the path or unset it, then restart.'
@@ -165,6 +166,8 @@ class Mounter {
       mountPoint = target;
     }
     if (start.cancelled) throw new Error('Mount cancelled.');
+    this.setupError = null;
+    this.setupErrorKind = null;
 
     // Never place the temporary/cache directory on the drive this process serves.
     const tmpRclone = path.join(this.cacheDir, 'tmp');
@@ -200,6 +203,8 @@ class Mounter {
     });
     this.proc = proc;
     let lastError = '';
+    let approvalError = '';
+    let initError = '';
     const finished = new Promise((resolve) => {
       proc.once('error', (error) => { lastError = error.message; resolve(); });
       proc.once('close', resolve);
@@ -214,16 +219,26 @@ class Mounter {
       if (wasMounted && this.stopping !== proc && this.onUnexpectedExit) this.onUnexpectedExit(code);
     });
     const noise = /can't change size without --vfs-cache-mode|is recommended for this remote|symlinks not supported|have no hashes in common/i;
-    const onData = (data) => {
-      for (const value of data.toString().split(/\r?\n/)) {
-        const line = value.trim().split(token).join('[redacted]');
-        if (!line || noise.test(line)) continue;
-        lastError = line;
-        this.log('[rclone]', line);
+    const logLine = (value) => {
+      const line = value.trim().split(token).join('[redacted]');
+      if (!line || noise.test(line)) return;
+      lastError = line;
+      if (setup.driver.backend === 'fskit') {
+        if (isFsKitApprovalError(line)) approvalError = line;
+        if (/mount stopped before calling Init/i.test(line)) initError = line;
       }
+      this.log('[rclone]', line);
     };
-    proc.stdout.on('data', onData);
-    proc.stderr.on('data', onData);
+    for (const output of [proc.stdout, proc.stderr]) {
+      let pending = '';
+      output.setEncoding('utf8');
+      output.on('data', (chunk) => {
+        const lines = (pending + chunk).split(/\r?\n/);
+        pending = lines.pop();
+        for (const line of lines) logLine(line);
+      });
+      output.on('end', () => logLine(pending));
+    }
     const timeout = Date.now() + 30000;
     try {
       while (Date.now() < timeout && !exited && !start.cancelled) {
@@ -238,7 +253,15 @@ class Mounter {
       }
       if (start.cancelled) throw new Error('Mount cancelled.');
       this.verifiedBackend = null;
-      this.setupError = lastError.slice(0, 500) || 'The drive did not appear before the mount timed out.';
+      this.setupError = (approvalError || initError || lastError).slice(0, 500) || 'The drive did not appear before the mount timed out.';
+      if (approvalError) {
+        this.setupErrorKind = 'fskit-approval';
+        throw new Error(`macOS reported that a macFUSE extension is off. ${fskitSettings}`);
+      }
+      if (initError) {
+        this.setupErrorKind = 'fskit-init';
+        throw new Error(`The mount stopped before opening the drive. ${fskitSettings}`);
+      }
       throw new Error(`Could not mount the drive. ${this.setupError}`);
     } catch (error) {
       await this.unmount();

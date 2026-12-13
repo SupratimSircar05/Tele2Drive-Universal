@@ -76,13 +76,37 @@ async function probe() {
   out.deviceDenied = el('btMontar').disabled && /\/dev\/fuse/.test(el('mountSetupMessage').textContent);
   const mac = { ...base, platform: 'darwin', mountPath: expected.darwin };
   const approval = { ready: true, rclone, driver: { name: 'macFUSE', status: 'approval-unverified', backend: 'fskit' } };
+  render({ ...mac, mountSetup: { ...approval, ready: false, rclone: { path: null, source: 'missing' } } });
+  out.macMissingTool = el('discoSub').textContent === 'Mount setup incomplete' && el('mountSetupMessage').textContent === 'rclone is missing.';
   render({ ...mac, mountSetup: approval });
   out.macApproval = {
     collapsed: !el('mountDependencies').open, mountAllowed: !el('btMontar').disabled,
     guidance: el('mountSetupMessage').textContent.includes('Login Items & Extensions'),
+    unverified: el('discoSub').textContent === 'macFUSE approval unverified',
   };
-  render({ ...mac, mountSetup: { ...approval, error: 'macOS blocked the extension' } });
-  out.macFailure = el('mountDependencies').open && el('mountSetupError').textContent === 'macOS blocked the extension';
+  const error = 'mount stopped before calling Init: %!w(<nil>)';
+  const initFailure = { ...approval, error, errorKind: 'fskit-init' };
+  render({ ...mac, mountSetup: initFailure });
+  api.__limparChamadas();
+  el('btOpenMountSettings').click();
+  await settle();
+  out.macFailure = {
+    expanded: el('mountDependencies').open, retryAllowed: !el('btMontar').disabled, webdav: visible('webDavCard'),
+    nativeSettings: visible('btOpenMountSettings') && api.__chamadas().some((call) => call.canal === 'openMountSettings'),
+    exactSteps: /Extensions → By Category.+info button beside File System Extensions.+FSKit Modules.+macFUSE and macFUSE \(local\).+Done/.test(el('mountSetupMessage').textContent),
+    genericDoesNotAssertApproval: !el('mountSetupMessage').textContent.includes('reported that a macFUSE extension is off'),
+    reinstallHidden: !visible('btCopyMountSetup'), originalError: el('mountSetupError').textContent === error,
+  };
+  const specific = { ...approval, error: 'macFUSE extension io.macfuse.app.fsmodule.macfuse is not enabled', errorKind: 'fskit-approval' };
+  render({ ...mac, mountSetup: specific });
+  out.macExplicitApproval = !el('btMontar').disabled && el('mountSetupMessage').textContent.includes('reported that a macFUSE extension is off') && el('mountSetupError').textContent === specific.error;
+  const approved = { ready: true, rclone, driver: { ...approval.driver, status: 'ready' } };
+  api.__setResposta('refreshMountSetup', { ok: true, data: { ...mac, mountSetup: { ...approved, error } } });
+  el('btRefreshMountSetup').click();
+  await settle();
+  out.macEnabled = !el('btMontar').disabled && el('mountSetupError').textContent === error && !visible('btCopyMountSetup');
+  render({ ...mac, mountSetup: approved });
+  out.macClean = !visible('mountDependencies') && !el('btMontar').disabled;
   render({ ...base, status: 'desconectado', webdav: null });
   out.hiddenAfterSignOut = !visible('webDavCard') && el('webDavUrl').textContent === '';
   return out;
@@ -107,8 +131,12 @@ app.whenReady().then(async () => {
   });
   assert.deepEqual(out.repair, { open: true, installerCopyVisible: true, missingText: true, copied: true, rechecked: true });
   assert.equal(out.deviceDenied, true);
-  assert.deepEqual(out.macApproval, { collapsed: true, mountAllowed: true, guidance: true });
-  assert.equal(out.macFailure, true);
+  assert.equal(out.macMissingTool, true);
+  assert.deepEqual(out.macApproval, { collapsed: true, mountAllowed: true, guidance: true, unverified: true });
+  assert.deepEqual(out.macFailure, { expanded: true, retryAllowed: true, webdav: true, nativeSettings: true, exactSteps: true, genericDoesNotAssertApproval: true, reinstallHidden: true, originalError: true });
+  assert.equal(out.macExplicitApproval, true);
+  assert.equal(out.macEnabled, true);
+  assert.equal(out.macClean, true);
   assert.equal(out.hiddenAfterSignOut, true);
   console.log('OK: WebDAV without mount tools, installer recovery, Linux device access, and macOS approval status');
   app.exit(0);
