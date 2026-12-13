@@ -1,6 +1,6 @@
 {
   "name": "tele2drive-universal",
-  "version": "1.0.0-beta.3",
+  "version": "1.0.0-beta.4",
   "description": "Access and mount your Telegram-backed drive on Windows, macOS, and Linux",
   "main": "main.js",
   "author": "Supratim Sircar",
@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-drive.js",
+    "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-drive.js && node --test test/test-backup.js",
     "test:ui": "node build/test-ui.js",
     "dist": "electron-builder --publish never",
     "dist:dir": "electron-builder --dir --publish never"

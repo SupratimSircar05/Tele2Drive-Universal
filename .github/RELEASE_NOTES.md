@@ -1,4 +1,4 @@
-Tele2Drive Universal brings the Telegram-backed drive to Windows, macOS, and Linux. This is the first Universal beta.
+Tele2Drive Universal brings the Telegram-backed drive to Windows, macOS, and Linux. This beta adds encrypted file and system-image backups to the desktop app and CLI.
 
 ## Download
 
@@ -11,6 +11,13 @@ Choose the files for your operating system and architecture. **x64** is for Inte
 | Linux | AppImage or GUI tar.gz | CLI tar.gz |
 
 Extract the whole CLI archive and keep its `backend` directory next to the executable. Check the download against `SHA256SUMS`. The desktop beta uses unsigned Windows and Linux packages and ad-hoc signed macOS packages.
+
+## Back up and restore
+
+- A file backup archives a selected file or folder. A system-image backup stores a completed image or backup set from the operating system’s recovery tools.
+- Both modes stream an authenticated, passphrase-encrypted backup to the Telegram drive. Restore verifies and extracts it to a new local directory. Use the matching OS recovery tool to apply a restored system image.
+
+Run the [one-command installer](https://supratimsircar05.github.io/Tele2Drive-Universal/#install) to install or update both apps.
 
 ## Get started
 

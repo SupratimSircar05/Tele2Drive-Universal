@@ -43,6 +43,20 @@ Downloads include byte count and SHA-256. Transfers refuse to replace an existin
 
 Downloads stage the complete file in the destination directory. On Unix filesystems without hardlinks, such as FAT or exFAT, the CLI may briefly expose an empty destination while replacing its exclusive reservation with the completed file.
 
+## Encrypted backups
+
+```text
+cli-anything-tele2drive backup files "./Documents" /Backups/documents.t2dbackup
+cli-anything-tele2drive backup image "./system-image.img" /Backups/system.t2dbackup
+cli-anything-tele2drive backup restore /Backups/documents.t2dbackup "./Recovered documents"
+```
+
+`backup files` archives one regular file or directory. `backup image` accepts an existing system image file or a complete native backup set stored in a directory. Create the image or backup set with your OS imaging tool before uploading it. To recover the system, restore the encrypted backup to a new directory and hand the recovered image or backup set to the compatible OS recovery tool.
+
+File backups skip symbolic links, special files, other mounted filesystems, and the active Tele2Drive profile and cache. Image backup sets require supported entries throughout.
+
+Run backup commands using a signed-in CLI profile. Enter a separate backup passphrase of at least 12 characters. It will be required each time you restore that backup. For automation, supply it from a private secret store as `T2D_BACKUP_PASSWORD`. `--dry-run` previews source and destination paths without accessing Telegram. To recover from an index checkpoint failure after successful upload, retry with `sync backup` from the same CLI profile.
+
 ## Mount or serve
 
 Install [rclone](https://rclone.org/downloads/) plus the appropriate filesystem driver ([WinFsp](https://winfsp.dev/) on Windows, [macFUSE](https://macfuse.github.io/) on macOS, or FUSE 3 with `fusermount3` on Linux). Then run:

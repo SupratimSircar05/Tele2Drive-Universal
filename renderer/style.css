@@ -20,6 +20,7 @@ a:hover { text-decoration: underline; }
 button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--azul-claro); outline-offset: 3px; }
 ::selection { background: #375f62; color: var(--texto); }
 .oculto { display: none !important; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .topo { display: flex; align-items: center; gap: 16px; padding: 12px 24px; background: var(--painel); border-bottom: 1px solid var(--borda); flex: none; }
 .marca { display: flex; gap: 10px; align-items: center; }
@@ -146,6 +147,12 @@ details summary { cursor: pointer; color: var(--azul); font-size: 13px; margin-b
 #mountDependencies summary { margin: 0; }
 #mountDependencies p { margin: 8px 0 0; color: var(--suave); }
 #opcoesMiniaturas { display: grid; gap: 8px; }
+.backup-fields { display: grid; gap: 12px; min-width: 0; border: 0; margin: 0; padding: 0; }
+.backup-fields:disabled { opacity: .72; }
+.backup-path { max-width: 100%; }
+.backup-status { display: grid; gap: 8px; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--borda); }
+.backup-status p { margin: 0; }
+.backup-status progress { width: min(100%, 400px); accent-color: var(--azul); }
 #listaPastas .conv { cursor: default; }
 #listaPastas button { padding: 6px 12px; font-size: 12px; }
 

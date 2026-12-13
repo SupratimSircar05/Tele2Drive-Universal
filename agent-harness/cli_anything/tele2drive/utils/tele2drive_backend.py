@@ -44,7 +44,7 @@ class Backend:
 
     def __enter__(self):
         env = os.environ.copy()
-        for name in ("T2D_PROFILE_PASSWORD", "T2D_API_HASH", "TELEDISCO_API_HASH", "TELEDISCO_API_ID", "NODE_OPTIONS"):
+        for name in ("T2D_PROFILE_PASSWORD", "T2D_BACKUP_PASSWORD", "T2D_API_HASH", "TELEDISCO_API_HASH", "TELEDISCO_API_ID", "NODE_OPTIONS"):
             env.pop(name, None)
         if getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
             original = env.pop("LD_LIBRARY_PATH_ORIG", None)
@@ -76,11 +76,19 @@ class Backend:
             self.password = None
         return self
 
-    def call(self, op, **arguments):
+    def call(self, op, *, on_progress=None, **arguments):
+        request = {"op": op, **arguments}
+        if on_progress is not None:
+            request["progress"] = True
         try:
-            self.process.stdin.write(json.dumps({"op": op, **arguments}) + "\n")
+            self.process.stdin.write(json.dumps(request) + "\n")
             self.process.stdin.flush()
-            response = json.loads(self.process.stdout.readline())
+            while True:
+                response = json.loads(self.process.stdout.readline())
+                if response.get("event") != "progress":
+                    break
+                if on_progress is not None:
+                    on_progress(response["data"])
         except (OSError, ValueError) as exc:
             raise BackendError("Tele2Drive backend stopped or returned an invalid response. Check that Node.js 22 and the production npm dependencies are installed.") from exc
         if not response.get("ok"):

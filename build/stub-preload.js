@@ -5,6 +5,7 @@ const { contextBridge } = require('electron');
 const canais = [
   'estado', 'enviarCodigo', 'entrar', 'senha', 'qrIniciar', 'qrCancelar', 'pararReconexao',
   'limparPrevias', 'montar', 'desmontar', 'escolherMontagem', 'copiarWebDav', 'abrirUnidade', 'letras', 'backup',
+  'chooseBackupPath', 'runBackup', 'cancelBackup', 'retryBackupIndex',
   'conversas', 'salvarSync', 'sincronizar', 'buscarMudancas', 'reativarPasta', 'esquecerPasta',
   'sair', 'abrirDados', 'opcoes', 'salvarOpcoes', 'escolherPastaCache', 'validarChaveApi',
   'salvarChaveApi', 'limparChaveApi', 'cifraLigar', 'cifraDesligar', 'cifraDesbloquear', 'cifraTrocar',
@@ -15,7 +16,12 @@ let estadoAtual = { status: 'desconectado', hasApi: false, variante: 'public', u
 const api = {};
 const respostas = {};
 const chamadas = [];
-for (const k of canais) api[k] = async (...a) => { chamadas.push({ canal: k, args: a }); return (respostas[k] ? respostas[k] : { ok: true, data: {} }); };
+const pending = new Map();
+let backupListener = () => {};
+for (const k of canais) api[k] = async (...a) => {
+  chamadas.push({ canal: k, args: a });
+  return pending.get(k)?.promise || respostas[k] || { ok: true, data: {} };
+};
 // contextBridge copies values across worlds, so the call log is handed over through functions
 // (a shared array would read as a frozen snapshot inside the page).
 api.__chamadas = () => chamadas.map((c) => ({ canal: c.canal, args: c.args.slice() }));
@@ -23,6 +29,17 @@ api.__limparChamadas = () => { chamadas.length = 0; };
 api.estado = async () => { chamadas.push({ canal: 'estado', args: [] }); return { ok: true, data: estadoAtual }; };
 api.__setEstado = (s) => { estadoAtual = s; };
 api.__setResposta = (canal, r) => { respostas[canal] = r; };
+api.__holdResponse = (canal) => {
+  const state = {};
+  state.promise = new Promise((resolve) => { state.resolve = resolve; });
+  pending.set(canal, state);
+};
+api.__resolveResponse = (canal, data) => {
+  pending.get(canal).resolve(data);
+  pending.delete(canal);
+};
+api.__emitBackup = (state) => backupListener(state);
+api.aoBackup = (listener) => { backupListener = listener; };
 api.aoMudarEstado = () => {};
 api.aoErro = () => {};
 

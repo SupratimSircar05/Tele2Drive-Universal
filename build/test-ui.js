@@ -7,7 +7,7 @@ const electron = require('electron');
 const flags = process.platform === 'linux' && process.env.TELE2DRIVE_TEST_NO_SANDBOX === '1'
   ? ['--no-sandbox'] : [];
 
-for (const script of ['verify-login-flow.js', 'verify-update-banner.js', 'verify-mount-ui.js']) {
+for (const script of ['verify-login-flow.js', 'verify-update-banner.js', 'verify-mount-ui.js', 'verify-backup-ui.js']) {
   const result = spawnSync(electron, [...flags, path.join(__dirname, script)], {
     stdio: 'inherit',
     timeout: 30_000,

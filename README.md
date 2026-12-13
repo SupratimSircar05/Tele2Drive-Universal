@@ -4,7 +4,7 @@
 
 Access your Telegram-backed drive on Windows, macOS, and Linux. Mount it in your file manager, connect a WebDAV client, or script transfers with the CLI. The desktop app and CLI use the same storage engine and connect directly to Telegram.
 
-[Download Tele2Drive Universal](https://github.com/SupratimSircar05/Tele2Drive-Universal/releases) · [CLI guide](agent-harness/cli_anything/tele2drive/README.md) · [Port and build notes](PROJECT-NOTES.md)
+[Project website](https://supratimsircar05.github.io/Tele2Drive-Universal/) · [Download Tele2Drive Universal](https://github.com/SupratimSircar05/Tele2Drive-Universal/releases) · [CLI guide](agent-harness/cli_anything/tele2drive/README.md) · [Port and build notes](PROJECT-NOTES.md)
 
 ## Install
 
@@ -68,6 +68,26 @@ Native mounting requires [rclone](https://rclone.org/downloads/) plus a filesyst
 On the CLI, run `cli-anything-tele2drive mount T:` on Windows or `cli-anything-tele2drive mount "$HOME/Tele2Drive Universal"` on macOS or Linux. Keep it running for the duration of the mount and stop it with Ctrl+C. To use WebDAV without installing a driver, run `cli-anything-tele2drive serve` or use the desktop app's local WebDAV details.
 
 **Filesystem behavior.** Remote paths follow Tele2Drive's case-insensitive naming rules on every platform. Folder and file names still need to be representable by the chosen client or destination filesystem. Local downloads obey the destination's permissions, filename rules, file-size limit, and available space, including when downloading to removable drives or network shares. The mounted volume uses the host's virtual filesystem driver.
+
+## Back up a system
+
+Open **Backups** in the desktop app or use the CLI. **Files** archives a file or folder you select. For a file-level system backup, choose a readable snapshot or filesystem root. **System image** uploads a completed image file or backup-set directory produced by your OS recovery or imaging tool. Both modes encrypt the backup with a separate passphrase before it leaves your computer. Keep that passphrase somewhere you can access after a disk failure.
+
+```text
+cli-anything-tele2drive backup files SOURCE /Backups/my-files.t2dbackup
+cli-anything-tele2drive backup image IMAGE_OR_BACKUP_SET /Backups/my-system.t2dbackup
+cli-anything-tele2drive backup restore /Backups/my-system.t2dbackup NEW_LOCAL_DIRECTORY
+```
+
+Restore to a new directory under an existing private parent with enough free space. For file-level backup, copy the recovered files to their intended locations. For a system image, use the matching recovery tool to apply the restored image. Keep the recovery media and a copy of your backup passphrase somewhere other than the system being backed up. If drive encryption was enabled when you uploaded the backup, unlock the drive with its encryption password before entering the backup passphrase.
+
+| Platform | Create and apply a recovery image |
+| --- | --- |
+| Windows | Create a system image or a `WindowsImageBackup` set with Windows Backup tooling. Apply it with the appropriate Windows recovery environment. [Windows image backup documentation](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/wbadmin-start-backup) |
+| macOS | Use Disk Utility or a supported imaging tool for the volume being imaged. Startup-volume recovery on Apple silicon can require macOS Recovery and a separate data restore. [Disk Utility image documentation](https://support.apple.com/guide/disk-utility/create-a-disk-image-dskutl11888/mac) |
+| Linux | Create and restore an offline disk image or an imaging tool's backup set. [Clonezilla Live disk-image guide](https://clonezilla.org/show-live-doc-content.php?topic=clonezilla-live/doc/01_Save_disk_image) |
+
+File backups preserve regular file contents and folder structure. They skip symbolic links, special files, other mounted filesystems, and Tele2Drive’s working directories. Use a read-only snapshot for a consistent copy. Use an OS-native image or backup set for boot data, partition tables, permissions, ACLs, and other recovery metadata.
 
 ## Storage and profiles
 

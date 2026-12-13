@@ -1,4 +1,6 @@
 // Desktop renderer. The preload bridge exposes only the IPC it needs.
+import { setupBackups } from './backups.js';
+
 const $ = (id) => document.getElementById(id);
 const api = window.api;
 let estado = null;
@@ -15,6 +17,19 @@ const fmt = (b) => {
   const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
   return (b / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + u[i];
 };
+const backups = setupBackups(api, fmt, updateBackupLocks);
+
+function updateBackupLocks() {
+  const busy = backups.running();
+  $('btDesmontar').disabled = busy;
+  $('btSair').disabled = busy;
+  if (estado) {
+    const windows = estado.platform === 'win32';
+    const tools = estado.rclone && (!windows || estado.winfsp);
+    const hasTarget = windows ? $('letra').value : (mountFolderDraft || estado.mountPath);
+    $('btMontar').disabled = busy || mounting || !tools || !hasTarget;
+  }
+}
 
 function toast(msg, erro) {
   const t = $('toast');
@@ -40,6 +55,7 @@ function mostrar(id) {
 function render(s) {
   estado = s;
   const logado = s.status === 'conectado' || s.status === 'montado';
+  backups.setSession(logado, s.backupState);
   if (s.versao) $('versaoApp').textContent = 'v' + s.versao;
   // The header carries navigation only after sign-in. Before that the window has a single job —
   // take the app key (public build) or show the QR code — so Options and Log stay out of the way.
@@ -78,7 +94,7 @@ function render(s) {
     if (s.status === 'aguardando-qr') qrPedido = true;
   } else {
     qrPedido = false;
-    mostrar({ unidade: 'telaUnidade', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
+    mostrar({ unidade: 'telaUnidade', backups: 'telaBackups', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
     renderSync(s.sync);
   }
 
@@ -109,7 +125,7 @@ function render(s) {
     sel.dataset.l = letras.join();
   }
   sel.value = letras.includes(atual) ? atual : (letras.includes(s.letter) ? s.letter : letras[letras.length - 1] || '');
-  $('btMontar').disabled = mounting || !hasMountTools || (windows ? !sel.value : !mountFolder);
+  updateBackupLocks();
   $('nArq').textContent = s.stats.files.toLocaleString('en-US');
   $('nPastas').textContent = s.stats.dirs.toLocaleString('en-US');
   $('nUso').textContent = fmt(s.stats.bytes);
@@ -465,6 +481,10 @@ $('btBuscar').onclick = async () => {
 };
 
 api.aoMudarEstado(render);
+api.aoBackup((state) => {
+  if (estado) estado = { ...estado, backupState: state };
+  backups.report(state);
+});
 chamar(null, 'estado').then((s) => s && render(s));
 
 // --- newer version banner --------------------------------------------------------------------

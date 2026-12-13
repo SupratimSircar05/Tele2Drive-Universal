@@ -81,6 +81,7 @@ function openProfile(directory, password) {
 let engine;
 let profile;
 const secrets = new Set();
+const cancellation = new AbortController();
 
 function hideSecrets(error) {
   let message = String(error.errorMessage || error.message || 'Backend error.');
@@ -126,9 +127,21 @@ async function shutdown() {
   engine = null;
 }
 
+function reportBackupProgress(enabled) {
+  if (!enabled) return undefined;
+  let last = 0;
+  return ({ phase, bytes }) => {
+    const now = Date.now();
+    if (now - last < 1000 || !Number.isSafeInteger(bytes) || bytes < 0) return;
+    if (phase !== 'uploading' && phase !== 'downloading') return;
+    last = now;
+    process.stdout.write(JSON.stringify({ event: 'progress', data: { phase, bytes } }) + '\n');
+  };
+}
+
 async function dispatch(request) {
   const { op, ...args } = request;
-  for (const value of [args.password, args.apiHash, args.code, args.phone]) {
+  for (const value of [args.password, args.apiHash, args.code, args.phone, args.passphrase]) {
     if (typeof value === 'string' && value) secrets.add(value);
   }
   if (op === 'init') {
@@ -179,12 +192,40 @@ async function dispatch(request) {
     case 'mount':
       await engine.mount(args.target);
       return snapshot();
-    case 'backup': {
-      engine.index.saveNow();
+    case 'backup-create': {
+      const { createBackup } = require('./backup');
+      const result = await createBackup({
+        engine,
+        kind: args.kind,
+        source: args.source,
+        remote: args.remote,
+        passphrase: args.passphrase,
+        signal: cancellation.signal,
+        onProgress: reportBackupProgress(args.progress),
+      });
       try {
-        await engine.backupNow();
+        await engine.checkpointIndex();
       } catch {
-        throw new Error('The operation was saved locally, but its Telegram index backup failed. Run sync backup to retry.');
+        throw new Error('The encrypted backup was uploaded, but its drive index was not confirmed in Telegram. Use sync backup with this CLI profile to retry the index checkpoint.');
+      }
+      return result;
+    }
+    case 'backup-restore': {
+      const { restoreBackup } = require('./backup');
+      return restoreBackup({
+        engine,
+        remote: args.remote,
+        destination: args.destination,
+        passphrase: args.passphrase,
+        signal: cancellation.signal,
+        onProgress: reportBackupProgress(args.progress),
+      });
+    }
+    case 'backup': {
+      try {
+        await engine.checkpointIndex();
+      } catch {
+        throw new Error('The drive index was not confirmed in Telegram. Run sync backup with this CLI profile to retry.');
       }
       return snapshot();
     }
@@ -213,6 +254,7 @@ async function dispatch(request) {
 
 async function main() {
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
+  input.once('close', () => cancellation.abort());
   for await (const line of input) {
     let response;
     try {

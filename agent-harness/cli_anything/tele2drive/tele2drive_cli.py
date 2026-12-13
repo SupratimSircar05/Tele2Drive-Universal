@@ -10,6 +10,7 @@ import shlex
 import signal
 import sys
 import time
+import unicodedata
 from xml.etree.ElementTree import ParseError
 
 import click
@@ -300,6 +301,85 @@ def remove(options, remote, yes, dry_run):
     with drive(options, mutate=True) as client:
         result = client.delete(remote)
     emit(options, result)
+
+
+@cli.group("backup")
+def backup_commands():
+    """Store encrypted file backups and existing OS image backups."""
+
+
+def backup_password(*, creating):
+    password = prompt_secret("Backup passphrase", env="T2D_BACKUP_PASSWORD", confirm=creating)
+    password = unicodedata.normalize("NFC", password)
+    if len(password) < 12 or len(password.encode("utf-8")) > 1024:
+        raise click.ClickException("Use a backup passphrase with at least 12 characters and at most 1024 UTF-8 bytes.")
+    return password
+
+
+def backup_progress(progress):
+    verb = "Uploaded" if progress["phase"] == "uploading" else "Downloaded"
+    click.echo(f"{verb} {progress['bytes']:,} bytes of encrypted backup", err=True)
+
+
+def backup_request(options, operation, *, creating, **arguments):
+    if options.connection:
+        raise click.UsageError("Backup commands require a CLI profile. Omit --connection.")
+    with profile_backend(options) as backend:
+        password = backup_password(creating=creating)
+        backend.call("connect")
+        on_progress = backup_progress if not options.json else None
+        result = backend.call(operation, on_progress=on_progress, passphrase=password, **arguments)
+    emit(options, result)
+
+
+def backup_source(options, source, remote, dry_run, kind):
+    source = source.expanduser().absolute()
+    if os.name == "nt":
+        validate_windows_path(source)
+    if source.is_symlink() or not (source.is_file() or source.is_dir()):
+        raise click.UsageError("Choose an existing regular file or directory as the backup source.")
+    remote = data_path(remote, root=False)
+    if preview(options, dry_run, f"backup {kind}", source=str(source), remote=remote):
+        return
+    backup_request(options, "backup-create", creating=True, kind=kind, source=str(source), remote=remote)
+
+
+@backup_commands.command("files")
+@click.argument("source", type=click.Path(path_type=Path))
+@click.argument("remote")
+@click.option("--dry-run", is_flag=True)
+@click.pass_obj
+def backup_files(options, source, remote, dry_run):
+    """Encrypt and back up a file or directory."""
+    backup_source(options, source, remote, dry_run, "files")
+
+
+@backup_commands.command("image")
+@click.argument("source", type=click.Path(path_type=Path))
+@click.argument("remote")
+@click.option("--dry-run", is_flag=True)
+@click.pass_obj
+def backup_image(options, source, remote, dry_run):
+    """Back up an existing OS-generated image file or native backup set."""
+    backup_source(options, source, remote, dry_run, "image")
+
+
+@backup_commands.command("restore")
+@click.argument("remote")
+@click.argument("destination", type=click.Path(path_type=Path))
+@click.option("--dry-run", is_flag=True)
+@click.pass_obj
+def backup_restore(options, remote, destination, dry_run):
+    """Restore an encrypted backup into a new directory."""
+    destination = destination.expanduser().absolute()
+    if os.name == "nt":
+        validate_windows_path(destination)
+    if destination.exists() or destination.is_symlink() or not destination.parent.is_dir():
+        raise click.UsageError("Choose a new destination directory under an existing directory.")
+    remote = data_path(remote, root=False)
+    if preview(options, dry_run, "backup restore", remote=remote, destination=str(destination)):
+        return
+    backup_request(options, "backup-restore", creating=False, remote=remote, destination=str(destination))
 
 
 @cli.group()

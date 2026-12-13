@@ -762,6 +762,12 @@ class Engine {
     this._backupTimer.unref();
   }
 
+  async checkpointIndex() {
+    this.index.saveNow();
+    if (this._backingUp) await this._backingUp.catch(() => {});
+    return this.backupNow();
+  }
+
   backupNow() {
     if (!this.tg?.peer) return Promise.resolve();
     if (this._backingUp) return this._backingUp;

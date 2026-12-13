@@ -5,6 +5,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { Engine } = require('./src/engine');
 const { validarChave } = require('./src/telegram');
+const { createBackup, restoreBackup } = require('./src/backup');
 const atualizacao = require('./src/atualizacao');
 
 const PRODUCT = 'Tele2Drive Universal';
@@ -136,12 +137,16 @@ let win = null;
 let tray = null;
 let engine = null;
 let quitting = false;
+let askingToQuit = false;
 let config = {};
+let activeBackup = null;
+let backupState = null;
+let sessionChanging = false;
 
 function send(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch, data); }
 
 function stateForRenderer(s = engine.state()) {
-  return { ...s, webdav: s.webdav ? { url: s.webdav.url } : null, variante: VARIANTE, versao: app.getVersion() };
+  return { ...s, webdav: s.webdav ? { url: s.webdav.url } : null, backupState, variante: VARIANTE, versao: app.getVersion() };
 }
 
 function createWindow() {
@@ -205,24 +210,124 @@ function updateTray(state) {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Open ${PRODUCT}`, click: showWindow },
     m ? { label: 'Open drive', click: () => openMount().catch(reportActionError) }
-      : { label: 'Mount drive', enabled: state.status === 'conectado' && state.rclone && (!WINDOWS || state.winfsp), click: () => doMount().catch(reportActionError) },
-    ...(m ? [{ label: 'Unmount', click: () => engine.unmount().catch(reportActionError) }] : []),
+      : { label: 'Mount drive', enabled: !activeBackup && state.status === 'conectado' && state.rclone && (!WINDOWS || state.winfsp), click: () => doMount().catch(reportActionError) },
+    ...(m ? [{ label: 'Unmount', enabled: !activeBackup, click: () => sessionAction(() => engine.unmount()).catch(reportActionError) }] : []),
     { type: 'separator' },
     { label: 'Quit', click: () => quitApp() },
   ]));
 }
 
-async function doMount(target) { return engine.state().mounted ? engine.state() : engine.mount(target); }
+function requireBackupIdle() {
+  if (activeBackup) throw new Error('Wait for the backup or restore to finish before changing the drive or account.');
+}
+
+async function sessionAction(action) {
+  requireBackupIdle();
+  if (sessionChanging || quitting) throw new Error('Another drive or account operation is in progress.');
+  sessionChanging = true;
+  try { return await action(); }
+  finally { sessionChanging = false; }
+}
+
+async function doMount(target) { return sessionAction(() => engine.state().mounted ? engine.state() : engine.mount(target)); }
+
+function publishBackup(state) {
+  backupState = state;
+  send('backupState', state);
+}
+
+function backupError(error, passphrase) {
+  const source = typeof error?.message === 'string' ? error.message : 'The backup operation failed.';
+  const secret = typeof passphrase === 'string' ? passphrase : '';
+  const secrets = [secret, secret.normalize('NFC'), engine?.token].filter(Boolean);
+  return secrets.reduce((message, secret) => message.replaceAll(secret, '[redacted]'), source).slice(0, 600);
+}
+
+function restoreDestination(parent, name) {
+  if (typeof parent !== 'string' || !path.isAbsolute(parent)) throw new Error('Choose an existing parent folder.');
+  if (typeof name !== 'string' || !/^[^<>:"/\\|?*\x00-\x1f]{1,120}$/u.test(name) || /[. ]$/.test(name)
+      || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$)(?:\.|$)/i.test(name)) {
+    throw new Error('Enter a new folder name that works on Windows, macOS, and Linux.');
+  }
+  return path.join(parent, name);
+}
+
+async function runBackup(request) {
+  requireBackupIdle();
+  if (sessionChanging || quitting) throw new Error('Wait for the current drive or account operation to finish.');
+  if (!engine?.state().webdav) throw new Error('Sign in to Telegram first.');
+  const { operation, source, remote, passphrase, destinationParent, destinationName } = request || {};
+  if (!['files', 'image', 'restore'].includes(operation)) throw new Error('Choose a backup or restore operation.');
+  if (typeof remote !== 'string' || !remote.startsWith('/')) throw new Error('Enter a Telegram drive path beginning with /.');
+  if (typeof passphrase !== 'string' || [...passphrase.normalize('NFC')].length < 12 || Buffer.byteLength(passphrase.normalize('NFC')) > 1024) {
+    throw new Error('Enter a backup passphrase of at least 12 characters and no more than 1,024 UTF-8 bytes.');
+  }
+  const restoring = operation === 'restore';
+  const destination = restoring ? restoreDestination(destinationParent, destinationName) : null;
+  if (!restoring && (typeof source !== 'string' || !path.isAbsolute(source))) throw new Error('Choose a local file or folder to back up.');
+
+  const controller = new AbortController();
+  const task = { controller, phase: 'preparing', done: null };
+  activeBackup = task;
+  const update = (phase, extra = {}) => {
+    task.phase = phase;
+    publishBackup({ operation, phase, bytes: backupState?.operation === operation ? backupState.bytes : 0, ...extra });
+  };
+  update('preparing', { bytes: 0 });
+  updateTray(engine.state());
+  let lastProgress = 0;
+  const onProgress = ({ phase, bytes }) => {
+    if (controller.signal.aborted || phase !== (restoring ? 'downloading' : 'uploading')) return;
+    const now = Date.now();
+    if (task.phase === phase && now - lastProgress < 150) return;
+    lastProgress = now;
+    update(phase, { bytes: Number.isFinite(bytes) ? Math.max(0, bytes) : 0 });
+  };
+  task.done = (async () => {
+    try {
+      const common = { engine, remote, passphrase, signal: controller.signal, onProgress };
+      const result = restoring ? await restoreBackup({ ...common, destination }) : await createBackup({ ...common, kind: operation, source });
+      const finish = { bytes: result.bytes, files: result.files, directories: result.directories, skipped: result.skipped, destination: result.destination, remote: result.remote, kind: result.kind };
+      if (!restoring) {
+        update('checkpoint', finish);
+        try { await engine.checkpointIndex(); }
+        catch { update('index-pending', finish); return; }
+      }
+      update('done', finish);
+    } catch (error) {
+      if (controller.signal.aborted && (error?.name === 'AbortError' || error === controller.signal.reason)) update('cancelled');
+      else update('error', { error: backupError(error, passphrase) });
+    } finally {
+      activeBackup = null;
+      updateTray(engine.state());
+    }
+  })();
+  await task.done;
+  return backupState;
+}
 
 async function quitApp() {
-  const busy = engine && engine.server && [...engine.server.active.values()].some((a) => a.type === 'enviando' || a.type === 'recebendo');
-  if (busy) {
-    const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Wait', 'Quit anyway'], defaultId: 0, cancelId: 0, title: 'Upload in progress', message: 'Quitting will interrupt files that are still uploading to Telegram.' });
-    if (r.response === 0) return;
+  if (askingToQuit || quitting) return;
+  askingToQuit = true;
+  try {
+    const busy = engine?.server && [...engine.server.active.values()].some((a) => a.type === 'enviando' || a.type === 'recebendo');
+    if (activeBackup || busy) {
+      const message = activeBackup?.phase === 'checkpoint' ? 'The app will quit after the drive index finishes saving.'
+        : activeBackup ? 'Quitting will cancel the backup or restore in progress.' : 'Quitting will interrupt files that are still uploading to Telegram.';
+      const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Keep working', 'Quit'], defaultId: 0, cancelId: 0, title: 'Transfer in progress', message });
+      if (r.response === 0) return;
+    }
+    quitting = true;
+    if (activeBackup) {
+      const task = activeBackup;
+      if (task.phase !== 'checkpoint') task.controller.abort();
+      await task.done;
+    }
+    try { if (engine) await engine.shutdown(); } catch {}
+    app.quit();
+  } finally {
+    askingToQuit = false;
   }
-  quitting = true;
-  try { if (engine) await engine.shutdown(); } catch {}
-  app.quit();
 }
 
 app.whenReady().then(async () => {
@@ -235,8 +340,11 @@ app.whenReady().then(async () => {
     log: registrar,
     onState: (s) => { send('estado', stateForRenderer(s)); updateTray(s); },
   });
+  engine.profileDir = userData;
   engine.onLoggedIn = () => {
-    if (config.autoMount) doMount().then(() => engine.refreshLetters()).catch(reportActionError);
+    if (config.autoMount) setImmediate(() => {
+      if (!quitting && config.autoMount && engine.state().webdav) doMount().then(() => engine.refreshLetters()).catch(reportActionError);
+    });
   };
   try {
     tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: MAC ? 18 : 24 }));
@@ -263,6 +371,13 @@ const wrap = (fn) => async (_e, ...args) => {
   try { return { ok: true, data: await fn(...args) }; }
   catch (e) { const m = traduz(e); if (engine) engine.log('Error:', m); return { ok: false, error: m }; }
 };
+const backupIpc = (fn) => async (event, request) => {
+  if (event.sender !== win?.webContents || !event.senderFrame || event.senderFrame.parent !== null) {
+    return { ok: false, error: 'This action is available from the Backups screen.' };
+  }
+  try { return { ok: true, data: await fn(request) }; }
+  catch (error) { return { ok: false, error: backupError(error, request?.passphrase) }; }
+};
 function traduz(e) {
   const m = String(e.errorMessage || e.message || e);
   const map = {
@@ -279,15 +394,15 @@ function traduz(e) {
 }
 
 ipcMain.handle('estado', wrap(() => stateForRenderer()));
-ipcMain.handle('enviarCodigo', wrap((phone) => engine.sendCode(phone)));
-ipcMain.handle('entrar', wrap((code) => engine.signIn(code)));
-ipcMain.handle('senha', wrap((pw) => engine.checkPassword(pw)));
-ipcMain.handle('qrIniciar', wrap(() => { engine.startQr().catch((e) => send('erro', traduz(e))); return true; }));
+ipcMain.handle('enviarCodigo', wrap((phone) => sessionAction(() => engine.sendCode(phone))));
+ipcMain.handle('entrar', wrap((code) => sessionAction(() => engine.signIn(code))));
+ipcMain.handle('senha', wrap((pw) => sessionAction(() => engine.checkPassword(pw))));
+ipcMain.handle('qrIniciar', wrap(() => { requireBackupIdle(); engine.startQr().catch((e) => send('erro', traduz(e))); return true; }));
 ipcMain.handle('qrCancelar', wrap(() => engine.cancelQr()));
 ipcMain.handle('pararReconexao', wrap(() => engine.pararReconexao()));
 ipcMain.handle('limparPrevias', wrap(() => engine.limparPrevias()));
 ipcMain.handle('montar', wrap(async (target) => stateForRenderer(await doMount(target))));
-ipcMain.handle('desmontar', wrap(() => engine.unmount()));
+ipcMain.handle('desmontar', wrap(() => sessionAction(() => engine.unmount())));
 ipcMain.handle('abrirUnidade', wrap(openMount));
 ipcMain.handle('escolherMontagem', wrap(async () => {
   if (WINDOWS) throw new Error('Choose a drive letter.');
@@ -303,27 +418,61 @@ ipcMain.handle('copiarWebDav', wrap(async (field) => {
 }));
 ipcMain.handle('letras', wrap(() => engine.refreshLetters()));
 ipcMain.handle('backup', wrap(() => engine.backupNow()));
+ipcMain.handle('chooseBackupPath', backupIpc(async (kind) => {
+  const options = {
+    file: { title: 'Choose a file to back up', properties: ['openFile'] },
+    folder: { title: 'Choose a folder to back up', properties: ['openDirectory'] },
+    destination: { title: 'Choose the parent of the new restore folder', properties: ['openDirectory'], defaultPath: app.getPath('downloads') },
+  };
+  if (!Object.hasOwn(options, kind)) throw new Error('Choose a file or folder.');
+  requireBackupIdle();
+  const selected = await dialog.showOpenDialog(win, options[kind]);
+  return selected.canceled ? null : selected.filePaths[0];
+}));
+ipcMain.handle('runBackup', backupIpc(runBackup));
+ipcMain.handle('cancelBackup', backupIpc(() => {
+  const task = activeBackup;
+  if (!task || !['preparing', 'uploading', 'downloading'].includes(task.phase)) return false;
+  task.phase = 'cancelling';
+  task.controller.abort();
+  publishBackup({ ...backupState, phase: 'cancelling' });
+  return true;
+}));
+ipcMain.handle('retryBackupIndex', backupIpc(() => sessionAction(async () => {
+  if (backupState?.phase !== 'index-pending') throw new Error('There is no drive index to retry.');
+  publishBackup({ ...backupState, phase: 'checkpoint' });
+  try { await engine.checkpointIndex(); }
+  catch { publishBackup({ ...backupState, phase: 'index-pending' }); return backupState; }
+  publishBackup({ ...backupState, phase: 'done' });
+  return backupState;
+})));
 ipcMain.handle('conversas', wrap(() => engine.listarConversas()));
 ipcMain.handle('salvarSync', wrap((o) => engine.salvarSync(o)));
 ipcMain.handle('sincronizar', wrap(() => { engine.sincronizar().catch((e) => send('erro', traduz(e))); return true; }));
 ipcMain.handle('buscarMudancas', wrap(() => engine.buscarMudancas()));
 ipcMain.handle('reativarPasta', wrap((k) => engine.reativarPasta(k)));
 ipcMain.handle('esquecerPasta', wrap((k) => engine.esquecerPasta(k)));
-ipcMain.handle('sair', wrap(async () => {
+ipcMain.handle('sair', wrap(() => sessionAction(async () => {
   await engine.logout();
+  publishBackup(null);
   delete naoLidos.session;
   delete naoLidos.chaveCifra;
   saveConfig(config);
-}));
+})));
 ipcMain.handle('abrirDados', wrap(() => shell.openPath(dataDir)));
 ipcMain.handle('validarChaveApi', wrap((id, hash) => validarChave(id, hash)));
-ipcMain.handle('salvarChaveApi', wrap((id, hash) => engine.setApiKey(id, hash)));
-ipcMain.handle('limparChaveApi', wrap(async () => {
+ipcMain.handle('salvarChaveApi', wrap((id, hash) => sessionAction(async () => {
+  const result = await engine.setApiKey(id, hash);
+  if (!engine.state().webdav) publishBackup(null);
+  return result;
+})));
+ipcMain.handle('limparChaveApi', wrap(() => sessionAction(async () => {
   const result = await engine.clearApiKey();
+  if (!engine.state().webdav) publishBackup(null);
   delete naoLidos.apiHash;
   saveConfig(config);
   return result;
-}));
+})));
 const LOGIN_ITEM = WINDOWS ? { path: process.execPath, args: ['--oculto'] } : {};
 const CAN_AUTOSTART = app.isPackaged && (WINDOWS || MAC);
 ipcMain.handle('opcoes', wrap(() => ({
@@ -337,7 +486,7 @@ ipcMain.handle('opcoes', wrap(() => ({
   pastaCache: engine._pastaCache(),
   pastaCachePadrao: !config.pastaCache,
 })));
-ipcMain.handle('salvarOpcoes', wrap(async (o) => {
+ipcMain.handle('salvarOpcoes', wrap((o) => sessionAction(async () => {
   const before = engine.state();
   if ('autoMount' in o) config.autoMount = !!o.autoMount;
   if ('cacheSizeGB' in o) engine.setCacheSize(o.cacheSizeGB);
@@ -350,11 +499,11 @@ ipcMain.handle('salvarOpcoes', wrap(async (o) => {
     // In cache mode rclone can have queued writes that have not reached WebDAV yet.
     if (before.modoEnvio === 'cache' || engine.server?.active.size) return { remontar: 'depois' };
     await engine.unmount();
-    await doMount(before.mounted.letter || before.mounted.path);
+    await engine.mount(before.mounted.letter || before.mounted.path);
     return { remontar: 'feito' };
   }
   return true;
-}));
+})));
 ipcMain.handle('escolherPastaCache', wrap(async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose a cache location', properties: ['openDirectory', 'createDirectory'], defaultPath: engine._pastaCache() });
   if (r.canceled || !r.filePaths[0]) return null;
@@ -368,10 +517,10 @@ ipcMain.handle('escolherPastaCache', wrap(async () => {
   }
   return path.join(selected, 'Tele2Drive-Universal-cache');
 }));
-ipcMain.handle('cifraLigar', wrap((senha) => engine.ligarCifra(senha)));
-ipcMain.handle('cifraDesligar', wrap(() => engine.desligarCifra()));
-ipcMain.handle('cifraDesbloquear', wrap((senha) => engine.desbloquearCifra(senha)));
-ipcMain.handle('cifraTrocar', wrap((atual, nova) => engine.trocarSenhaCifra(atual, nova)));
+ipcMain.handle('cifraLigar', wrap((senha) => sessionAction(() => engine.ligarCifra(senha))));
+ipcMain.handle('cifraDesligar', wrap(() => sessionAction(() => engine.desligarCifra())));
+ipcMain.handle('cifraDesbloquear', wrap((senha) => sessionAction(() => engine.desbloquearCifra(senha))));
+ipcMain.handle('cifraTrocar', wrap((atual, nova) => sessionAction(() => engine.trocarSenhaCifra(atual, nova))));
 
 // --- update check (logic lives in src/atualizacao.js) ----------------------------------------
 // Ask GitHub at most once an hour; a failed background attempt still counts as an attempt so

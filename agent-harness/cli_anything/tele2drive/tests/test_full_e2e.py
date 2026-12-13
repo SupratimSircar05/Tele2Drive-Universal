@@ -83,6 +83,34 @@ class TestCLISubprocess:
         assert data == {"dryRun": True, "operation": "mkdir", "path": "/folder"}
         assert not profile.exists()
 
+    @pytest.mark.parametrize("mode", ["files", "image", "restore"])
+    def test_backup_dry_run_leaves_profile_and_destination_untouched(self, tmp_path, mode):
+        profile = tmp_path / "untouched"
+        source = tmp_path / "source"
+        source.mkdir()
+        image = source / "sample.img"
+        image.write_bytes(b"offline image fixture")
+        remote = "/Backups/sample.t2dbackup"
+        destination = tmp_path / "restored"
+        if mode == "restore":
+            arguments = (remote, destination)
+            expected = {"remote": remote, "destination": str(destination)}
+        else:
+            arguments = (image if mode == "image" else source, remote)
+            expected = {"source": str(arguments[0]), "remote": remote}
+        data = self._run("--profile", profile, "backup", mode, *arguments, "--dry-run")
+        assert data == {"dryRun": True, "operation": f"backup {mode}", **expected}
+        assert not profile.exists()
+        assert not destination.exists()
+        assert image.read_bytes() == b"offline image fixture"
+
+    def test_backup_restore_refuses_existing_destination(self, tmp_path):
+        with_file = tmp_path / "keep.txt"
+        with_file.write_text("keep", encoding="utf-8")
+        error = self._run("backup", "restore", "/snapshot.t2dbackup", tmp_path, "--dry-run", success=False)
+        assert "Choose a new destination directory" in error
+        assert with_file.read_text(encoding="utf-8") == "keep"
+
     def test_profile_encrypted_and_reopened(self, tmp_path):
         synthetic_hash = "1234567890abcdef" * 2
         env = {

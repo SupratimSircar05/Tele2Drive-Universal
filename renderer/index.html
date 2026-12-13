@@ -15,6 +15,7 @@
   </div>
   <nav aria-label="Workspace">
     <button class="nav ativo" data-tela="unidade">Drive</button>
+    <button class="nav" data-tela="backups">Backups</button>
     <button class="nav" data-tela="sync">Sync</button>
     <button class="nav" data-tela="opcoes">Options</button>
     <button class="nav" data-tela="registro">Log</button>
@@ -129,6 +130,56 @@
       <p class="oculto" id="macMountDependency">See the <a href="https://rclone.org/commands/rclone_mount/#macos" target="_blank" rel="noopener">rclone macOS mount instructions</a> for supported drivers and rclone builds.</p>
       <p class="oculto" id="linuxMountDependency">Install your distribution’s FUSE package and make sure your user can access <code>/dev/fuse</code>.</p>
     </details>
+  </section>
+
+  <section id="telaBackups" class="tela oculto">
+    <h1>Backups</h1>
+    <p class="sub">Encrypt files or an existing system image before uploading to your Telegram drive.</p>
+    <form id="backupForm" class="cartao">
+      <fieldset id="backupFields" class="backup-fields">
+        <legend class="visually-hidden">Backup or restore details</legend>
+        <label>Operation
+          <select id="backupMode">
+            <option value="files">Back up files</option>
+            <option value="image">Back up a system image</option>
+            <option value="restore">Restore a backup</option>
+          </select>
+        </label>
+        <div id="backupSourceFields" class="backup-fields">
+          <p class="dica" id="backupSourceHint">Choose one file or a folder to back up.</p>
+          <p class="caminho backup-path" id="backupSource">No source selected</p>
+          <div class="acoes">
+            <button type="button" class="sec" id="backupChooseFile">Choose file</button>
+            <button type="button" class="sec" id="backupChooseFolder">Choose folder</button>
+          </div>
+        </div>
+        <label><span id="backupRemoteLabel">Save to Telegram drive path</span>
+          <input id="backupRemote" placeholder="/documents.t2dbackup" autocomplete="off" spellcheck="false" required>
+        </label>
+        <div id="backupRestoreFields" class="backup-fields oculto">
+          <p class="dica">Restore into a new folder on this computer. To restore a system image onto a machine, open the recovered image or backup set in the appropriate OS recovery tool.</p>
+          <p class="caminho backup-path" id="backupDestination">No parent folder selected</p>
+          <div class="acoes"><button type="button" class="sec" id="backupChooseDestination">Choose parent folder</button></div>
+          <label>New folder name<input id="backupDestinationName" value="Tele2Drive Restore" maxlength="120" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="linha">
+          <label>Backup passphrase<input id="backupPassphrase" type="password" autocomplete="new-password" required></label>
+          <label id="backupConfirmationRow">Confirm passphrase<input id="backupConfirmPassphrase" type="password" autocomplete="new-password" required></label>
+        </div>
+        <p class="dica" id="backupPassphraseHint">Use a separate passphrase of at least 12 characters. Keep it somewhere safe so you can restore later.</p>
+        <div class="acoes"><button class="prim" id="backupSubmit" type="submit">Create encrypted backup</button></div>
+      </fieldset>
+      <div class="backup-status oculto" id="backupStatus">
+        <p id="backupStatusText" role="status"></p>
+        <progress id="backupProgress" aria-label="Backup or restore progress"></progress>
+        <p class="dica" id="backupProgressBytes"></p>
+        <div class="acoes">
+          <button type="button" class="sec oculto" id="backupCancel">Cancel transfer</button>
+          <button type="button" class="sec oculto" id="backupRetryIndex">Retry saving drive index</button>
+        </div>
+      </div>
+      <p class="erro-inline oculto" id="backupError" role="alert"></p>
+    </form>
   </section>
 
   <section id="telaSync" class="tela oculto">

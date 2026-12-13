@@ -5,14 +5,14 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'renderer', 'index.html'), 'utf8');
-const js = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
+const js = ['app.js', 'backups.js'].map((file) => fs.readFileSync(path.join(root, 'renderer', file), 'utf8')).join('\n');
 const engine = fs.readFileSync(path.join(root, 'src', 'engine.js'), 'utf8');
 const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 const preload = fs.readFileSync(path.join(root, 'preload.js'), 'utf8');
 const stub = fs.readFileSync(path.join(root, 'build', 'stub-preload.js'), 'utf8');
 
 const htmlIds = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
-const used = new Set([...js.matchAll(/\$\('([^']+)'\)/g)].map((m) => m[1]));
+const used = new Set([...js.matchAll(/(?:\$|\bel)\('([^']+)'\)/g)].map((m) => m[1]));
 const missing = [...used].filter((id) => !htmlIds.has(id));
 
 console.log('ids in html        :', htmlIds.size);
@@ -37,6 +37,8 @@ const checks = {
   'no youtube link': !/youtube|YT_URL|abrirLink/i.test(main + js + html),
   'footer credit': /Created by <b>Xerife Tech<\/b> · English fork by <b>dimzfrantic<\/b>/.test(html),
   'preload and main mount wiring': ['escolherMontagem', 'copiarWebDav', 'abrirUnidade', 'montar', 'desmontar']
+    .every((name) => main.includes(`ipcMain.handle('${name}'`) && preload.includes(`call('${name}')`)),
+  'preload and main backup wiring': ['chooseBackupPath', 'runBackup', 'cancelBackup', 'retryBackupIndex']
     .every((name) => main.includes(`ipcMain.handle('${name}'`) && preload.includes(`call('${name}')`)),
 };
 let bad = 0;
