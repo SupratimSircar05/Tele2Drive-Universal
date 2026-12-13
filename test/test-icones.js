@@ -79,8 +79,8 @@ function peFixture(resourceOffset, resourceBytes) {
   const pexe = { msgId: 7, size: tamGrande, chat: { type: 'self' } };
   const t1 = falso();
   t1.preaquecer([{ path: '/Programas/app.exe', parts: [pexe] }]);
-  for (let i = 0; i < 100 && (t1._trabalhando || t1._filaPrev.length); i++) await sleep(20);
-  await sleep(100);
+  for (let i = 0; i < 250 && (t1._trabalhando || t1._filaPrev.length); i++) await sleep(20);
+  assert.strictEqual(t1._trabalhando + t1._filaPrev.length, 0, 'PE prewarm queue completed');
   const esperado = [0];
   for (let o = Math.floor(pe.inicio / MB) * MB; o < pe.inicio + pe.tam; o += MB) if (o > 0) esperado.push(o);
   assert.deepStrictEqual([...new Set(baixados)].sort((a, b) => a - b), esperado);

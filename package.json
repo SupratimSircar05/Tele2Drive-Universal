@@ -1,6 +1,6 @@
 {
   "name": "tele2drive-universal",
-  "version": "1.0.0-beta.1",
+  "version": "1.0.0-beta.2",
   "description": "Access and mount your Telegram-backed drive on Windows, macOS, and Linux",
   "main": "main.js",
   "author": "Supratim Sircar",

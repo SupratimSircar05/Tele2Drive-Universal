@@ -16,6 +16,7 @@ class Previas {
     this.limite = limite || LIMITE_PADRAO;
     this.total = 0;
     this.itens = new Map(); // nome -> {tam, uso}
+    this._writing = new Map();
     this.pronto = this._carregar();
   }
 
@@ -51,6 +52,15 @@ class Previas {
     await this.pronto;
     const nome = this._nome(chave, offset);
     if (this.itens.has(nome)) return;
+    let write = this._writing.get(nome);
+    if (!write) {
+      write = this._write(nome, buf).finally(() => this._writing.delete(nome));
+      this._writing.set(nome, write);
+    }
+    await write;
+  }
+
+  async _write(nome, buf) {
     const tmp = path.join(this.dir, nome + '.tmp');
     try {
       await fsp.writeFile(tmp, buf);
@@ -58,7 +68,7 @@ class Previas {
       this.itens.set(nome, { tam: buf.length, uso: Date.now() });
       this.total += buf.length;
       if (this.total > this.limite) await this._enxugar();
-    } catch { fsp.rm(tmp, { force: true }).catch(() => {}); }
+    } catch { await fsp.rm(tmp, { force: true }).catch(() => {}); }
   }
 
   async _enxugar() {

@@ -491,12 +491,15 @@ class TelegramStorage {
     return offs;
   }
 
-  async _trecho(part, offset, state) {
+  async _trecho(part, offset, state, persistPreview = false) {
     const anotar = (b) => { try { this._anotarRegiao(part, this._abrir(part, 0, b)); } catch {} };
     if (this.previas) { const b = await this.previas.ler(this._chavePrev(part), offset); if (b) { if (offset === 0) anotar(b); return b; } }
     const buf = await this._getChunk(part, offset, state);
     if (offset === 0 && this.previas) anotar(buf);
-    if (this._cacheavel(part, offset)) this.previas.gravar(this._chavePrev(part), offset, buf).catch(() => {});
+    if (this._cacheavel(part, offset)) {
+      const saved = this.previas.gravar(this._chavePrev(part), offset, buf).catch(() => {});
+      if (persistPreview) await saved;
+    }
     return buf;
   }
 
@@ -553,7 +556,7 @@ class TelegramStorage {
       const x = this._filaPrev.shift();
       this._trabalhando++;
       (async () => {
-        const buf = await this._trecho(x.part, x.o, {});
+        const buf = await this._trecho(x.part, x.o, {}, true);
         if (x.o === 0) { // .exe: já busca também o pedaço onde ficam os ícones
           let claro = null; try { claro = this._abrir(x.part, 0, buf); } catch {}
           const extra = this._anotarRegiao(x.part, claro).map((o) => ({ part: x.part, o, k: this._chavePrev(x.part) + '@' + o }))
