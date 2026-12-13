@@ -80,11 +80,17 @@ def github_request(url, path):
         curl = shutil.which("curl.exe" if os.name == "nt" else "curl")
         if not curl:
             raise
-        subprocess.run([
+        transfer = subprocess.run([
             curl, "--disable", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
             "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "300",
-            "--user-agent", "Tele2Drive-Universal-Installer", "--output", str(path), url,
-        ], check=True)
+            "--user-agent", "Tele2Drive-Universal-Installer", "--output", str(path),
+            "--write-out", "%{http_code}", url,
+        ], capture_output=True, text=True, check=False)
+        if transfer.returncode:
+            status = transfer.stdout.strip()
+            if re.fullmatch(r"[45]\d\d", status):
+                raise HTTPError(url, int(status), transfer.stderr.strip(), None, None) from error
+            raise OSError(f"Could not download {url}: {transfer.stderr.strip()}") from error
 
 
 def select_release(version, directory):
