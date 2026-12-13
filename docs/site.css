@@ -81,7 +81,7 @@ label { min-width: 0; display: grid; gap: .34rem; font-weight: 700; font-size: .
 select { width: 100%; min-width: 0; border: 1px solid #b8cbc5; border-radius: 8px; padding: .6rem .55rem; background: var(--bg); color: var(--ink); }
 #download-details { margin: .85rem 0 0; font-size: .86rem; }
 .setup { border-block: 1px solid var(--line); background: var(--paper); }
-.setup-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.2rem 2.5rem; margin-top: 1.9rem; }
+.setup-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.2rem 2.2rem; margin-top: 1.9rem; }
 .setup-grid article { border-top: 2px solid #a8c7bd; padding-top: 1.05rem; }
 .setup-grid p { margin-bottom: .8rem; font-size: .92rem; }
 
@@ -93,6 +93,7 @@ footer p { margin: .48rem 0 0; color: var(--muted); font-size: .8rem; }
   .hero { grid-template-columns: 1fr; gap: 2rem; }
   h1 { max-width: 16ch; }
   .hero .preview { max-width: 660px; }
+  .setup-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 680px) {
   .wrap { width: calc(100% - 2rem); }
